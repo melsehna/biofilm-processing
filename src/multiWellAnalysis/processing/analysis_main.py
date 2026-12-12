@@ -2,6 +2,7 @@
 
 import os
 import re
+import warnings
 import numpy as np
 import cv2
 
@@ -10,6 +11,7 @@ from .preprocessing import normalizeLocalContrast, normalizeLocalContrastOutput
 from .segmentation import computeMaskInplace, dustCorrectInplace
 from .registration import registerStackNormblur, registrationPath, saveRegistration
 from .overlay import writeOverlayVideo, writeProcessedVideo
+from .blanking import FRAME0_MASK_WARN_FRAC, DEFAULT_BLANK_NFRAMES
 
 
 from typing import Optional
@@ -80,6 +82,8 @@ def timelapseProcessing(
     workers=4,
     progressFn=None,
     sourceFiles=None,
+    blankMode='early_frames',
+    diagnostics=None,
 ):
     processedDir = os.path.join(outdir, 'processedImages')
     os.makedirs(processedDir, exist_ok=True)
@@ -146,6 +150,12 @@ def timelapseProcessing(
         shiftThresh=shiftThresh, fftStride=fftStride, downsample=downsample,
         sourceFiles=sourceFiles,
     )
+    for name, ref in (('Imin', Imin), ('Imax', Imax)):
+        if ref is not None and ref.shape[:2] != images.shape[:2]:
+            raise ValueError(
+                f'{name} shape {ref.shape[:2]} does not match stack shape {images.shape[:2]}'
+            )
+
     if Imin is not None:
         Imin = Imin[rowMin:rowMax, colMin:colMax]
     if Imax is not None:
@@ -154,33 +164,49 @@ def timelapseProcessing(
     masks = np.zeros(processedStack.shape, dtype=bool)
     computeMaskInplace(processedStack, masks, fixedThresh)
 
+    # Measure frame-0 coverage before dust correction can erase pre-existing biofilm
+    frame0MaskFrac = float(np.mean(masks[..., 0]))
+    blankWarn = None
+    if Imax is None and blankMode != 'od_free' and frame0MaskFrac > FRAME0_MASK_WARN_FRAC:
+        blankWarn = (
+            f'{filename}: frame 0 is {frame0MaskFrac:.1%} masked under '
+            f'blankMode={blankMode}; early-frame OD may collapse toward 0 '
+            f'(consider blankMode=blank_wells, external_ref, or od_free)'
+        )
+        warnings.warn(blankWarn, UserWarning, stacklevel=2)
+
     if dustCorrection:
         dustCorrectInplace(masks)
 
     biomass = np.zeros(ntimepoints, dtype=np.float64)
     odMean = None
 
-    if Imin is not None:
-        if Imax is not None:
-            denom = Imax[..., np.newaxis] - Imin[..., np.newaxis] + 1e-12
-        else:
-            denom = rawCropped[..., 0:1] - Imin[..., np.newaxis] + 1e-12
-
-        OD = -np.log10((rawCropped - Imin[..., np.newaxis]) / denom + 1e-12)
+    if blankMode == 'od_free' and Imax is None and Imin is None:
+        # OD-free intensity darkness: mean((1 - I_t) * mask).
+        biomass = np.nanmean((1.0 - rawCropped) * masks, axis=(0, 1))
+        odMean = None
+    elif Imax is not None:
+        i0 = Imin[..., np.newaxis] if Imin is not None else 0.0
+        denom = np.maximum(Imax[..., np.newaxis] - i0, 1e-6)
+        OD = -np.log10(np.clip((rawCropped - i0) / denom, 1e-6, None))
+        biomass = np.nanmean(OD * masks, axis=(0, 1))
+        odMean = biomass.copy()
+    elif Imin is not None:
+        denom = np.maximum(rawCropped[..., 0:1] - Imin[..., np.newaxis], 1e-6)
+        OD = -np.log10(np.clip((rawCropped - Imin[..., np.newaxis]) / denom, 1e-6, None))
         biomass = np.nanmean(OD * masks, axis=(0, 1))
         odMean = biomass.copy()
     else:
-        # No Imin/Imax flat-field references: use the well's own early frames as a
-        # per-pixel blank. Biofilm never appears before ~frame 8, so frames 0-4 are
-        # biofilm-free. OD = -log10(I_t / blank) is a ratio against the same well's
-        # own blank, so it cancels exposure/gain and illumination/vignetting -> a
-        # batch-robust, level-preserving absorbance, with no calibration images.
-        # Biomass is therefore reported as mean OD. See ISSUES.md Phase 5.
-        nBlank = min(5, rawCropped.shape[2])
+        nBlank = min(DEFAULT_BLANK_NFRAMES, rawCropped.shape[2])
         blank = np.maximum(np.nanmean(rawCropped[..., :nBlank], axis=2, keepdims=True), 1e-6)
         OD = -np.log10(np.clip(rawCropped / blank, 1e-6, None))
         biomass = np.nanmean(OD * masks, axis=(0, 1))
         odMean = biomass.copy()
+
+    if diagnostics is not None:
+        diagnostics['blankMode'] = blankMode
+        diagnostics['frame0MaskFrac'] = frame0MaskFrac
+        diagnostics['blankWarning'] = blankWarn or ''
 
     _progress('Saving outputs...')
 

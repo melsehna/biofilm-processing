@@ -28,6 +28,11 @@ DEFAULTS = {
     'fftStride':        1,
     'downsample':       4,
     'dustCorrection':   True,
+    'blankMode':        'early_frames',
+    'blankWells':       [],
+    'imaxPath':         '',
+    'iminPath':         '',
+    'blankFromPlate':   '',
     'saveRegistered':   True,
     'processedDtype':   'float32',   # or 'uint16' (deflate, ~2.45x smaller; io_utils.saveStack)
     'saveProcessed':    True,

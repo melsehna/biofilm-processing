@@ -354,8 +354,38 @@ class TestWellTab(QWidget):
 
                 self._runProgress.emit('Processing', 1, 5)
                 ntimepoints = stack.shape[2]
-                self._runLog.emit(f'Step 1/3: Processing {ntimepoints} frames...')
+                blankMode = s.get('blankMode', 'early_frames')
+                self._runLog.emit(
+                    f'Step 1/3: Processing {ntimepoints} frames (blankMode={blankMode})...'
+                )
 
+                from multiWellAnalysis.processing.blanking import (
+                    loadReferenceImage, computeEarlyFrameMean,
+                    computeBlankFromWells, parseBlankWellIds,
+                    matchBlankPlateWellFiles,
+                )
+                from multiWellAnalysis.gui.tabs.run import discoverWells
+
+                Imin = loadReferenceImage(s['iminPath']) if (s.get('iminPath') or '').strip() else None
+                Imax = None
+                if blankMode == 'blank_wells':
+                    _, allWells = discoverWells(platePath, mag or 'all')
+                    Imax, matched = computeBlankFromWells(
+                        allWells, parseBlankWellIds(s.get('blankWells')), mag=mag or ''
+                    )
+                    self._runLog.emit(f'  Blank ref: median of {len(matched)} well(s) {matched}')
+                elif blankMode == 'external_ref':
+                    bfp = (s.get('blankFromPlate') or '').strip()
+                    if bfp:
+                        _, refWells = discoverWells(bfp, mag or 'all')
+                        matchedFiles = matchBlankPlateWellFiles(refWells, wellId)
+                        if not matchedFiles:
+                            raise ValueError(f'No matching well {wellId!r} in blankFromPlate {bfp}')
+                        Imax = computeEarlyFrameMean(matchedFiles)
+                    elif (s.get('imaxPath') or '').strip():
+                        Imax = loadReferenceImage(s['imaxPath'].strip())
+
+                diag = {}
                 with tempfile.TemporaryDirectory() as tmpdir:
                     masks, biomass, _ = timelapseProcessing(
                         images=stack,
@@ -367,12 +397,18 @@ class TestWellTab(QWidget):
                         outdir=tmpdir,
                         filename=wellId,
                         imageRecords=None,
+                        Imin=Imin,
+                        Imax=Imax,
                         fftStride=s.get('fftStride', 1),
                         downsample=s.get('downsample', 4),
                         skipOverlay=True,
                         workers=1,
                         progressFn=lambda msg: self._runLog.emit(f'  {msg}'),
+                        blankMode=blankMode,
+                        diagnostics=diag,
                     )
+                    if diag.get('blankWarning'):
+                        self._runLog.emit(f'  WARNING: {diag["blankWarning"]}')
                     import os as _os
                     procDir = _os.path.join(tmpdir, 'processedImages')
                     rawPath = _os.path.join(procDir, f'{wellId}_registered_raw.tif')

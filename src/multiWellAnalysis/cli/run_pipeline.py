@@ -60,8 +60,11 @@ def buildState(configPath, overrides):
 
     overrides is a {stateKey: value} dict where None means "not specified".
     """
+    from ..processing.blanking import parseBlankWellIds
+
     state = dict(DEFAULTS)
 
+    raw = {}
     if configPath:
         with open(configPath, 'r') as f:
             raw = json.load(f)
@@ -72,6 +75,23 @@ def buildState(configPath, overrides):
     for k, v in overrides.items():
         if v is not None:
             state[k] = v
+
+    if overrides.get('blankMode') is None:
+        if overrides.get('blankWells'):
+            state['blankMode'] = 'blank_wells'
+        elif overrides.get('imaxPath') or overrides.get('blankFromPlate'):
+            state['blankMode'] = 'external_ref'
+
+    state['blankWells'] = parseBlankWellIds(state.get('blankWells'))
+
+    # Auto-disable dustCorrection when switching into a non-early_frames mode unless explicitly set
+    priorMode = raw.get('blankMode', 'early_frames') if configPath else 'early_frames'
+    if (
+        state.get('blankMode', 'early_frames') != 'early_frames'
+        and priorMode == 'early_frames'
+        and overrides.get('dustCorrection') is None
+    ):
+        state['dustCorrection'] = False
 
     return state
 
@@ -198,6 +218,18 @@ def buildParser():
     p.add_argument('--dust-correction', dest='dustCorrection',
                    action=argparse.BooleanOptionalAction, default=None,
                    help='Remove persistent bright artifacts.')
+    p.add_argument('--blank-mode', dest='blankMode',
+                   choices=['early_frames', 'blank_wells', 'external_ref', 'od_free'], default=None,
+                   help='Biomass / OD blanking mode: early_frames (default), '
+                        'blank_wells, external_ref, or od_free (mean((1-I)*mask)).')
+    p.add_argument('--blank-wells', dest='blankWells', nargs='+', default=None,
+                   help='Media-only well IDs for blank_wells mode (e.g. A1 H12).')
+    p.add_argument('--imax', dest='imaxPath', default=None,
+                   help='Brightfield blank TIFF for external_ref mode.')
+    p.add_argument('--imin', dest='iminPath', default=None,
+                   help='Optional dark-field TIFF.')
+    p.add_argument('--blank-from-plate', dest='blankFromPlate', default=None,
+                   help='Prior-session plate dir supplying per-well early-frame blanks.')
     p.add_argument('--min-colony-area', dest='minColonyAreaPx', type=int, default=None,
                    help='Min connected-component area to label a colony (px).')
     p.add_argument('--prop-radius', dest='propRadiusPx', type=int, default=None,
@@ -244,6 +276,11 @@ def main(argv=None):
         'fftStride':       args.fftStride,
         'downsample':      args.downsample,
         'dustCorrection':  args.dustCorrection,
+        'blankMode':       args.blankMode,
+        'blankWells':      args.blankWells,
+        'imaxPath':        args.imaxPath,
+        'iminPath':        args.iminPath,
+        'blankFromPlate':  args.blankFromPlate,
         'minColonyAreaPx': args.minColonyAreaPx,
         'propRadiusPx':    args.propRadiusPx,
         'nasMirrorDir':    args.nasMirrorDir,
@@ -269,6 +306,10 @@ def main(argv=None):
     print(f'Output:        {state["outputDir"]}')
     print(f'Magnification: {state.get("magnification", "all")}')
     print(f'Workers:       {state.get("workers")}')
+    print(f'Blank mode:    {state.get("blankMode", "early_frames")}')
+    if state.get('blankMode') != 'early_frames' and args.dustCorrection is None:
+        print('Note:          dustCorrection auto-disabled for non-early_frames blanking '
+              '(pass --dust-correction to override)')
     print()
 
     progressFn = None if args.no_progress else _makeProgressPrinter()
