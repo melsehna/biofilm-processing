@@ -54,7 +54,17 @@ _paramKeys = [
     'blockDiam', 'fixedThresh', 'dustCorrection',
     'shiftThresh', 'fftStride', 'downsample',
     'magnification', 'magParams',
+    'blankMode', 'blankWells', 'imaxPath', 'iminPath', 'blankFromPlate',
 ]
+
+# Legacy run_params.json files predate blankMode; treat absent keys as defaults
+_paramDefaults = {
+    'blankMode': 'early_frames',
+    'blankWells': [],
+    'imaxPath': '',
+    'iminPath': '',
+    'blankFromPlate': '',
+}
 
 _runParamsFile = 'run_params.json'
 
@@ -86,7 +96,10 @@ _stageKeys = [
 
 
 def _extractRunParams(state):
-    return {k: state.get(k) for k in _paramKeys}
+    from multiWellAnalysis.processing.blanking import parseBlankWellIds
+    params = {k: state.get(k, _paramDefaults.get(k)) for k in _paramKeys}
+    params['blankWells'] = parseBlankWellIds(params.get('blankWells'))
+    return params
 
 
 def _extractStages(state):
@@ -138,19 +151,16 @@ def _loadRunParams(outdir):
 
 
 def _paramsMatch(saved, current):
-    """Lenient comparison: saved having extra keys we don't track is OK.
-
-    Strict `saved == current` would break cross-GUI resume because the two
-    GUIs historically wrote slightly different key sets (e.g. microTyper-Vision's
-    `copyRaw` doesn't exist here). What we actually care about is whether the
-    *current* preprocessing knobs were the ones used to produce the existing
-    outputs. So: every key in `current` must exist in `saved` with the same
-    value. Extra keys in `saved` are ignored.
-    """
     if not isinstance(saved, dict):
         return False
     for k, v in current.items():
-        if k not in saved or saved[k] != v:
+        if k in saved:
+            if saved[k] != v:
+                return False
+        elif k in _paramDefaults:
+            if _paramDefaults[k] != v:
+                return False
+        else:
             return False
     return True
 
@@ -176,10 +186,21 @@ def _processOneWell(platePath, outdir, wellId, wellFiles, params):
         # observed-max heuristic, which misclassifies dim uint16 wells
         # (max < 256) as uint8 and over-scales by 256×.
         from multiWellAnalysis.processing.io_utils import readWellStack
+        from multiWellAnalysis.processing.blanking import (
+            loadReferenceImage, computeEarlyFrameMean,
+        )
         stack = readWellStack(wellFiles)
+
+        Imin = loadReferenceImage(params['iminPath']) if params.get('iminPath') else None
+        Imax = None
+        if params.get('blankSourceFiles'):
+            Imax = computeEarlyFrameMean(params['blankSourceFiles'])
+        elif params.get('imaxPath'):
+            Imax = loadReferenceImage(params['imaxPath'])
 
         plateOutdir = os.path.dirname(outdir)
         saveRegistered = params.get('saveRegistered', True)
+        diag = {}
         masks, biomass, odMean = timelapseProcessing(
             images=stack,
             blockDiameter=params['blockDiam'],
@@ -190,6 +211,8 @@ def _processOneWell(platePath, outdir, wellId, wellFiles, params):
             outdir=plateOutdir,
             filename=wellId,
             imageRecords=None,
+            Imin=Imin,
+            Imax=Imax,
             fftStride=params.get('fftStride', 1),
             downsample=params.get('downsample', 4),
             skipOverlay=not params.get('saveOverlays', True),
@@ -198,6 +221,8 @@ def _processOneWell(platePath, outdir, wellId, wellFiles, params):
             processedDtype=params.get('processedDtype', 'float32'),
             workers=1,
             sourceFiles=wellFiles,
+            blankMode=params.get('blankMode', 'early_frames'),
+            diagnostics=diag,
         )
         del stack
 
@@ -211,9 +236,6 @@ def _processOneWell(platePath, outdir, wellId, wellFiles, params):
             'well': wellId,
             'status': 'done',
             'elapsed': elapsed,
-            # Empty (not absent) when the stack was not saved, so the index keeps a
-            # stable column set and downstream stages see a falsy path rather than
-            # one pointing at a file that was never written.
             'registered_raw': (
                 os.path.join(outdir, f'{wellId}_registered_raw.tif')
                 if saveRegistered else ''
@@ -221,8 +243,9 @@ def _processOneWell(platePath, outdir, wellId, wellFiles, params):
             'processed': os.path.join(outdir, f'{wellId}_processed.tif'),
             'masks': os.path.join(outdir, f'{wellId}_masks.npz'),
             'biomass': biomassPath,
-            # shifts + crop box; rebuilds registered_raw from the raw TIFFs
             'registration': os.path.join(outdir, f'{wellId}_registration.npz'),
+            'frame0_mask_frac': round(diag.get('frame0MaskFrac', 0.0), 5),
+            'blank_warning': diag.get('blankWarning', ''),
         }
     except Exception as e:
         return {'well': wellId, 'status': 'error', 'error': f'{e}\n{traceback.format_exc()}'}
@@ -633,6 +656,16 @@ class ProcessingWorker(QObject):
         plateOutdirs = []
         drawerMap = {}
         runParams = _extractRunParams(s)
+        blankMode = runParams['blankMode']
+        from multiWellAnalysis.processing.blanking import BLANK_MODES
+        if blankMode not in BLANK_MODES:
+            self.error.emit(f'Invalid blankMode={blankMode!r}; expected one of {BLANK_MODES}')
+            return
+        if blankMode != 'early_frames' and s.get('dustCorrection', True):
+            self.log.emit(
+                f'WARNING: dustCorrection is enabled with blankMode={blankMode!r} — '
+                f'pre-existing biofilm on frame 0 may be erased.'
+            )
         plateIdx = 0
         diskAbort = False
 
@@ -803,11 +836,13 @@ class ProcessingWorker(QObject):
 
                 totalWells = len(wellItems)
 
+                plateBlankCtx = self._preparePlateBlank(wells, outdir, s, magSetting) if wellItems else {}
+
                 self.log.emit(f'\n  --- Stage 1: Processing ({totalWells} wells, {nWorkers} workers) ---')
                 self._runStageParallel(
                     plateName, plateIdx, 0, 'Processing',
                     wellItems, index, outdir, nWorkers,
-                    self._submitProcessing, resolvedPlate, s
+                    self._submitProcessing, resolvedPlate, s, plateBlankCtx
                 )
 
                 if self._stop.is_set():
@@ -1344,6 +1379,8 @@ class ProcessingWorker(QObject):
                 if result['status'] == 'done':
                     elapsed = result.get('elapsed', 0)
                     self.log.emit(f'  {wellId} done ({elapsed:.1f}s)')
+                    if result.get('blank_warning'):
+                        self.log.emit(f'  WARNING: {result["blank_warning"]}')
                     if wellId not in index:
                         index[wellId] = {}
                     for k, v in result.items():
@@ -1354,9 +1391,49 @@ class ProcessingWorker(QObject):
                 else:
                     self.log.emit(f'  {wellId} {result["status"]}: {result.get("reason", "")}')
 
-    def _submitProcessing(self, pool, wellId, wellFiles, outdir, platePath, state):
+    def _preparePlateBlank(self, wells, outdir, state, magSetting):
+        from multiWellAnalysis.processing.blanking import (
+            computeBlankFromWells, parseBlankWellIds, saveBlankReference,
+        )
+        blankMode = state.get('blankMode', 'early_frames')
+        iminPath = (state.get('iminPath') or '').strip()
+        imaxPath = (state.get('imaxPath') or '').strip()
+        blankFromPlate = (state.get('blankFromPlate') or '').strip()
+        ctx = {'blankMode': blankMode, 'iminPath': iminPath, 'imaxPath': '', 'imaxByMag': {}, 'blankPlateWells': None}
+
+        if iminPath and not os.path.exists(iminPath):
+            raise FileNotFoundError(f'Imin reference not found: {iminPath}')
+
+        if blankMode == 'blank_wells':
+            blankWells = parseBlankWellIds(state.get('blankWells'))
+            mags = sorted({(re.search(r'(_\d+)$', w).group(1) if re.search(r'(_\d+)$', w) else '') for w in wells})
+            for mag in mags:
+                blank, matched = computeBlankFromWells(wells, blankWells, mag=mag)
+                ctx['imaxByMag'][mag] = saveBlankReference(blank, outdir, mag=mag)
+                self.log.emit(f'  Blank ref{mag or ""}: median of {len(matched)} well(s) {matched}')
+        elif blankMode == 'external_ref':
+            if not (imaxPath or blankFromPlate or iminPath):
+                raise ValueError('external_ref mode requires imaxPath, blankFromPlate, or iminPath')
+            if imaxPath:
+                if not os.path.exists(imaxPath):
+                    raise FileNotFoundError(f'Imax reference not found: {imaxPath}')
+                ctx['imaxPath'] = imaxPath
+                self.log.emit(f'  Blank ref (Imax): {imaxPath}')
+            if blankFromPlate:
+                if not os.path.isdir(blankFromPlate):
+                    raise FileNotFoundError(f'Blank plate directory not found: {blankFromPlate}')
+                _, refWells = discoverWells(blankFromPlate, magSetting)
+                if not refWells:
+                    raise ValueError(f'No wells found in blankFromPlate: {blankFromPlate}')
+                ctx['blankPlateWells'] = refWells
+                self.log.emit(f'  Blank ref (from plate): {blankFromPlate} ({len(refWells)} wells)')
+        return ctx
+
+    def _submitProcessing(self, pool, wellId, wellFiles, outdir, platePath, state, blankCtx=None):
+        from multiWellAnalysis.processing.blanking import matchBlankPlateWellFiles
         m = re.match(r'^[A-P]\d+(_\d+)$', wellId)
         mag = m.group(1) if m else ''
+        blankCtx = blankCtx or {}
 
         params = {
             'blockDiam': state['blockDiam'],
@@ -1369,7 +1446,18 @@ class ProcessingWorker(QObject):
             'saveProcessedVideo': state.get('saveProcessedVideo', False),
             'saveRegistered': state.get('saveRegistered', True),
             'processedDtype': state.get('processedDtype', 'float32'),
+            'blankMode': blankCtx.get('blankMode', state.get('blankMode', 'early_frames')),
+            'iminPath': blankCtx.get('iminPath', ''),
+            'imaxPath': blankCtx.get('imaxByMag', {}).get(mag, blankCtx.get('imaxPath', '')),
+            'blankSourceFiles': None,
         }
+        if blankCtx.get('blankPlateWells') is not None:
+            matchedFiles = matchBlankPlateWellFiles(blankCtx['blankPlateWells'], wellId)
+            if not matchedFiles:
+                self.log.emit(f'  {wellId} ERROR: no matching well in blankFromPlate')
+                return None
+            params['blankSourceFiles'] = matchedFiles
+
         magParams = state.get('magParams', {})
         if mag and mag in magParams:
             params.update(magParams[mag])

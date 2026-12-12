@@ -1,4 +1,5 @@
 import os
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
     QSpinBox, QDoubleSpinBox, QCheckBox, QLabel, QLineEdit, QComboBox,
@@ -122,6 +123,73 @@ class ParametersTab(QWidget):
         self.dustCorrection.setChecked(self.state.get('dustCorrection', True))
         preprocForm.addRow(self.dustCorrection)
 
+        from multiWellAnalysis.processing.blanking import BLANK_MODE_DESCRIPTIONS
+        self.blankMode = QComboBox()
+        _blankItems = [
+            ('Early frames (0–4)', 'early_frames'),
+            ('Blank control wells', 'blank_wells'),
+            ('External reference / prior plate', 'external_ref'),
+            ('OD-free intensity: mean((1 − I) · mask)', 'od_free'),
+        ]
+        for idx, (label, key) in enumerate(_blankItems):
+            self.blankMode.addItem(label, key)
+            self.blankMode.setItemData(idx, BLANK_MODE_DESCRIPTIONS[key], Qt.ToolTipRole)
+        self._setComboByData(self.blankMode, self.state.get('blankMode', 'early_frames'))
+        preprocForm.addRow('Biomass / OD blank mode:', self.blankMode)
+
+        self._blankModeDesc = QLabel()
+        self._blankModeDesc.setWordWrap(True)
+        self._blankModeDesc.setStyleSheet('color: gray; font-size: 11px;')
+        preprocForm.addRow('', self._blankModeDesc)
+
+        self.blankWells = QLineEdit()
+        self.blankWells.setPlaceholderText('e.g. A1, H12')
+        bw = self.state.get('blankWells') or []
+        self.blankWells.setText(', '.join(bw) if isinstance(bw, list) else str(bw))
+        self._blankWellsLabel = QLabel('Blank wells:')
+        preprocForm.addRow(self._blankWellsLabel, self.blankWells)
+
+        self.imaxPath = QLineEdit(self.state.get('imaxPath', ''))
+        self.imaxPath.setPlaceholderText('Optional brightfield blank TIFF')
+        imaxRow = QWidget()
+        imaxLayout = QHBoxLayout(imaxRow)
+        imaxLayout.setContentsMargins(0, 0, 0, 0)
+        imaxLayout.addWidget(self.imaxPath)
+        imaxBtn = QPushButton('Browse…')
+        imaxBtn.clicked.connect(lambda: self._browseFile(self.imaxPath, 'imaxPath', 'Select Imax TIFF'))
+        imaxLayout.addWidget(imaxBtn)
+        self._imaxLabel = QLabel('Imax TIFF:')
+        self._imaxRow = imaxRow
+        preprocForm.addRow(self._imaxLabel, imaxRow)
+
+        self.iminPath = QLineEdit(self.state.get('iminPath', ''))
+        self.iminPath.setPlaceholderText('Optional dark-field TIFF')
+        iminRow = QWidget()
+        iminLayout = QHBoxLayout(iminRow)
+        iminLayout.setContentsMargins(0, 0, 0, 0)
+        iminLayout.addWidget(self.iminPath)
+        iminBtn = QPushButton('Browse…')
+        iminBtn.clicked.connect(lambda: self._browseFile(self.iminPath, 'iminPath', 'Select Imin TIFF'))
+        iminLayout.addWidget(iminBtn)
+        self._iminLabel = QLabel('Imin TIFF:')
+        self._iminRow = iminRow
+        preprocForm.addRow(self._iminLabel, iminRow)
+
+        self.blankFromPlate = QLineEdit(self.state.get('blankFromPlate', ''))
+        self.blankFromPlate.setPlaceholderText('Optional prior-session plate directory')
+        bfpRow = QWidget()
+        bfpLayout = QHBoxLayout(bfpRow)
+        bfpLayout.setContentsMargins(0, 0, 0, 0)
+        bfpLayout.addWidget(self.blankFromPlate)
+        bfpBtn = QPushButton('Browse…')
+        bfpBtn.clicked.connect(self._browseBlankPlateDir)
+        bfpLayout.addWidget(bfpBtn)
+        self._blankFromPlateLabel = QLabel('Blank from plate:')
+        self._blankFromPlateRow = bfpRow
+        preprocForm.addRow(self._blankFromPlateLabel, bfpRow)
+
+        self._updateBlankVisibility()
+
         preprocGroup.setLayout(preprocForm)
         layout.addWidget(preprocGroup)
 
@@ -224,6 +292,7 @@ class ParametersTab(QWidget):
         colonyForm.addRow('Propagation radius (px):', self.propRadius)
 
         self.colonyParamsGroup.setLayout(colonyForm)
+        self._updateBlankVisibility()
         self.colonyParamsGroup.setVisible(
             self.state.get('colonyTracking', False)
             or self.state.get('colonyFeats', False)
@@ -364,6 +433,14 @@ class ParametersTab(QWidget):
             lambda v: self.state.set('fixedThresh', v))
         self.dustCorrection.toggled.connect(
             lambda v: self.state.set('dustCorrection', v))
+        self.blankMode.currentIndexChanged.connect(self._onBlankModeChanged)
+        self.blankWells.editingFinished.connect(self._onBlankWellsEdited)
+        self.imaxPath.editingFinished.connect(
+            lambda: self.state.set('imaxPath', self.imaxPath.text().strip()))
+        self.iminPath.editingFinished.connect(
+            lambda: self.state.set('iminPath', self.iminPath.text().strip()))
+        self.blankFromPlate.editingFinished.connect(
+            lambda: self.state.set('blankFromPlate', self.blankFromPlate.text().strip()))
         self.fftStride.valueChanged.connect(
             lambda v: self.state.set('fftStride', v))
         self.downsample.valueChanged.connect(
@@ -423,6 +500,7 @@ class ParametersTab(QWidget):
         if checked:
             if not self.saveMasks.isChecked():
                 self.saveMasks.setChecked(True)
+        self._updateBlankVisibility()
         self.colonyParamsGroup.setVisible(
             checked or self.colonyFeats.isChecked()
         )
@@ -434,6 +512,7 @@ class ParametersTab(QWidget):
                 self.colonyTracking.setChecked(True)
             if not self.saveMasks.isChecked():
                 self.saveMasks.setChecked(True)
+        self._updateBlankVisibility()
         self.colonyParamsGroup.setVisible(
             checked or self.colonyTracking.isChecked()
         )
@@ -543,6 +622,53 @@ class ParametersTab(QWidget):
         self.state.set('magParams', magParams)
         self._refreshMagOverridesList()
 
+    def _setComboByData(self, combo, value):
+        idx = combo.findData(value)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _updateBlankVisibility(self):
+        from multiWellAnalysis.processing.blanking import BLANK_MODE_DESCRIPTIONS
+        mode = self.blankMode.currentData() or 'early_frames'
+        isWells = (mode == 'blank_wells')
+        isExt = (mode == 'external_ref')
+        self._blankModeDesc.setText(BLANK_MODE_DESCRIPTIONS.get(mode, ''))
+        self._blankWellsLabel.setVisible(isWells)
+        self.blankWells.setVisible(isWells)
+        self._imaxLabel.setVisible(isExt)
+        self._imaxRow.setVisible(isExt)
+        self._iminLabel.setVisible(isExt)
+        self._iminRow.setVisible(isExt)
+        self._blankFromPlateLabel.setVisible(isExt)
+        self._blankFromPlateRow.setVisible(isExt)
+
+    def _onBlankModeChanged(self):
+        mode = self.blankMode.currentData() or 'early_frames'
+        self.state.set('blankMode', mode)
+        self._updateBlankVisibility()
+        # Disable dust correction automatically when switching away from empty frame-0 mode
+        if mode != 'early_frames' and self.dustCorrection.isChecked():
+            self.dustCorrection.setChecked(False)
+
+    def _onBlankWellsEdited(self):
+        from multiWellAnalysis.processing.blanking import parseBlankWellIds
+        wells = parseBlankWellIds(self.blankWells.text())
+        self.state.set('blankWells', wells)
+
+    def _browseFile(self, lineEdit, stateKey, title):
+        start = lineEdit.text() or self.state.get('rootDir', '') or os.path.expanduser('~')
+        path, _ = QFileDialog.getOpenFileName(self, title, start, 'TIFF (*.tif *.tiff);;All (*)')
+        if path:
+            lineEdit.setText(path)
+            self.state.set(stateKey, path)
+
+    def _browseBlankPlateDir(self):
+        start = self.blankFromPlate.text() or self.state.get('rootDir', '') or os.path.expanduser('~')
+        d = QFileDialog.getExistingDirectory(self, 'Select prior-session blank plate', start)
+        if d:
+            self.blankFromPlate.setText(d)
+            self.state.set('blankFromPlate', d)
+
     def _browseNasMirrorDir(self):
         start = self.nasMirrorDir.text() or self.state.get('rootDir', '') or os.path.expanduser('~')
         d = QFileDialog.getExistingDirectory(self, 'Select NAS mirror destination', start)
@@ -558,6 +684,7 @@ class ParametersTab(QWidget):
             self.saveProcessed, self.saveMasks, self.saveProcessedVideo,
             self.nasMirrorEnabled, self.nasMirrorDir, self.nasMirrorLean,
             self.blockDiam, self.fixedThresh,
+            self.blankMode, self.blankWells, self.imaxPath, self.iminPath, self.blankFromPlate,
             self.fftStride, self.downsample, self.shiftThresh,
             self.minColonyArea, self.propRadius, self.workers,
             self.umapStatic, self.umapInteractive, self.umapColumnName,
@@ -579,6 +706,12 @@ class ParametersTab(QWidget):
         self.nasMirrorLean.setChecked(self.state.get('nasMirrorLean', False))
         self.blockDiam.setValue(self.state.get('blockDiam', 101))
         self.fixedThresh.setValue(self.state.get('fixedThresh', 0.04))
+        self._setComboByData(self.blankMode, self.state.get('blankMode', 'early_frames'))
+        bw = self.state.get('blankWells') or []
+        self.blankWells.setText(', '.join(bw) if isinstance(bw, list) else str(bw))
+        self.imaxPath.setText(self.state.get('imaxPath', ''))
+        self.iminPath.setText(self.state.get('iminPath', ''))
+        self.blankFromPlate.setText(self.state.get('blankFromPlate', ''))
         self.fftStride.setValue(self.state.get('fftStride', 1))
         self.downsample.setValue(self.state.get('downsample', 4))
         self.shiftThresh.setValue(self.state.get('shiftThresh', 50))
@@ -592,6 +725,7 @@ class ParametersTab(QWidget):
         for w in widgets:
             w.blockSignals(False)
 
+        self._updateBlankVisibility()
         self.colonyParamsGroup.setVisible(
             self.state.get('colonyTracking', False) or self.state.get('colonyFeats', False)
         )

@@ -159,6 +159,18 @@ def buildParser():
     p.add_argument('--downsample', dest='downsample', type=int, default=None)
     p.add_argument('--dust-correction', dest='dustCorrection',
                    action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument('--blank-mode', dest='blankMode',
+                   choices=['early_frames', 'blank_wells', 'external_ref', 'od_free'], default=None,
+                   help='Biomass / OD blanking mode: early_frames (default), '
+                        'blank_wells, external_ref, or od_free (mean((1-I)*mask)).')
+    p.add_argument('--blank-wells', dest='blankWells', nargs='+', default=None,
+                   help='Media-only well IDs for blank_wells mode (e.g. A1 H12).')
+    p.add_argument('--imax', dest='imaxPath', default=None,
+                   help='Brightfield blank TIFF for external_ref mode.')
+    p.add_argument('--imin', dest='iminPath', default=None,
+                   help='Optional dark-field TIFF.')
+    p.add_argument('--blank-from-plate', dest='blankFromPlate', default=None,
+                   help='Prior-session plate dir supplying per-well early-frame blanks.')
     p.add_argument('--min-colony-area', dest='minColonyAreaPx', type=int, default=None)
     p.add_argument('--prop-radius', dest='propRadiusPx', type=int, default=None)
     p.add_argument('--overlays', dest='saveOverlays',
@@ -187,6 +199,11 @@ def main(argv=None):
         'fftStride':       args.fftStride,
         'downsample':      args.downsample,
         'dustCorrection':  args.dustCorrection,
+        'blankMode':       args.blankMode,
+        'blankWells':      args.blankWells,
+        'imaxPath':        args.imaxPath,
+        'iminPath':        args.iminPath,
+        'blankFromPlate':  args.blankFromPlate,
         'minColonyAreaPx': args.minColonyAreaPx,
         'propRadiusPx':    args.propRadiusPx,
         'saveOverlays':    args.saveOverlays,
@@ -215,14 +232,50 @@ def main(argv=None):
     print(f'Output:  {procDir}')
     print(f'Params:  blockDiam={state["blockDiam"]} fixedThresh={state["fixedThresh"]} '
           f'shiftThresh={state["shiftThresh"]} fftStride={state.get("fftStride")} '
-          f'downsample={state.get("downsample")} dust={state["dustCorrection"]}')
+          f'downsample={state.get("downsample")} dust={state["dustCorrection"]} '
+          f'blankMode={state.get("blankMode", "early_frames")}')
+
+    # Resolve blank reference for blank_wells / external_ref so single-well
+    # verification uses the exact same blanking path as a full batch run.
+    wellParams = dict(state)
+    blankMode = wellParams.get('blankMode', 'early_frames')
+    if blankMode == 'blank_wells':
+        import re as _re
+        from multiWellAnalysis.processing.blanking import (
+            computeBlankFromWells, parseBlankWellIds, saveBlankReference,
+        )
+        _, allWells = discoverWells(resolved, args.mag or 'all')
+        m = _re.search(r'(_\d+)$', wellKey)
+        wellMag = m.group(1) if m else ''
+        blank, matched = computeBlankFromWells(
+            allWells, parseBlankWellIds(wellParams.get('blankWells')), mag=wellMag
+        )
+        wellParams['imaxPath'] = saveBlankReference(blank, procDir, mag=wellMag)
+        print(f'Blank:   median of {len(matched)} well(s) {matched}')
+    elif blankMode == 'external_ref':
+        from multiWellAnalysis.processing.blanking import matchBlankPlateWellFiles
+        bfp = (wellParams.get('blankFromPlate') or '').strip()
+        if bfp:
+            _, refWells = discoverWells(bfp, args.mag or 'all')
+            matchedFiles = matchBlankPlateWellFiles(refWells, wellKey)
+            if not matchedFiles:
+                print(f'ERROR: no matching well {wellKey!r} in blankFromPlate {bfp}',
+                      file=sys.stderr)
+                return 2
+            wellParams['blankSourceFiles'] = matchedFiles
+            print(f'Blank:   from plate {bfp}')
+        elif wellParams.get('imaxPath'):
+            print(f'Blank:   Imax={wellParams["imaxPath"]}')
+
     print('\nProcessing…', flush=True)
 
-    row = _processOneWell(args.plate, procDir, wellKey, wellFiles, state)
+    row = _processOneWell(args.plate, procDir, wellKey, wellFiles, wellParams)
     if row.get('status') != 'done':
         print(f'ERROR: processing failed: {row.get("error", row)}', file=sys.stderr)
         return 1
-    print(f'  processed in {row["elapsed"]:.1f}s')
+    print(f'  processed in {row["elapsed"]:.1f}s  frame0MaskFrac={row.get("frame0_mask_frac", 0.0):.3f}')
+    if row.get('blank_warning'):
+        print(f'  WARNING: {row["blank_warning"]}')
 
     import pandas as pd
     bdf = pd.read_csv(row['biomass'])
