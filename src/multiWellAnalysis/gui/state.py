@@ -44,6 +44,7 @@ DEFAULTS = {
     'colonyFeats':      False,
     'minColonyAreaPx':  200,
     'propRadiusPx':     25,
+    'pxToUm':           None,   # optional manual µm/px override (None = TIFF metadata or px units)
     'umapStatic':       False,
     'umapInteractive':  False,
     'umapColumnName':   '',

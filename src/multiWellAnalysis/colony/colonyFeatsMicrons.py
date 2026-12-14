@@ -8,13 +8,27 @@ from scipy.ndimage import binary_dilation
 from skimage.morphology import disk
 
 
-def addColonyNeighborFeatures(colonyDf, pxToUm, k=5):
-    px2ToUm2 = pxToUm ** 2
+def _unitScale(pxToUm):
+    """Return (lenScale, areaScale, lenSuffix, areaSuffix).
+
+    When pxToUm is None, features remain in native pixel units with explicit
+    `_px` / `_px2` column names so uncalibrated data is never mislabelled as µm.
+    """
+    if pxToUm is None:
+        return 1.0, 1.0, 'px', 'px2'
+    scale = float(pxToUm)
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError(f'pxToUm must be positive or None, got {pxToUm!r}')
+    return scale, scale ** 2, 'um', 'um2'
+
+
+def addColonyNeighborFeatures(colonyDf, pxToUm=None, k=5):
+    lenScale, areaScale, lenUnit, areaUnit = _unitScale(pxToUm)
     n = len(colonyDf)
     if n < 2:
-        colonyDf['nnDistance1_um'] = np.nan
-        colonyDf['nnDistanceMeanK_um'] = np.nan
-        colonyDf['nnDistanceVarK_um2'] = np.nan
+        colonyDf[f'nnDistance1_{lenUnit}'] = np.nan
+        colonyDf[f'nnDistanceMeanK_{lenUnit}'] = np.nan
+        colonyDf[f'nnDistanceVarK_{areaUnit}'] = np.nan
         return colonyDf
 
     coords = colonyDf[['centroidX_px', 'centroidY_px']].values
@@ -23,17 +37,18 @@ def addColonyNeighborFeatures(colonyDf, pxToUm, k=5):
     nbrs = NearestNeighbors(n_neighbors=nNeighbors, algorithm='kd_tree').fit(coords)
     dists, _ = nbrs.kneighbors(coords)
 
-    colonyDf['nnDistance1_um'] = dists[:, 1] * pxToUm
-    colonyDf['nnDistanceMeanK_um'] = dists[:, 1:].mean(axis=1) * pxToUm
-    colonyDf['nnDistanceVarK_um2'] = dists[:, 1:].var(axis=1) * px2ToUm2
+    colonyDf[f'nnDistance1_{lenUnit}'] = dists[:, 1] * lenScale
+    colonyDf[f'nnDistanceMeanK_{lenUnit}'] = dists[:, 1:].mean(axis=1) * lenScale
+    colonyDf[f'nnDistanceVarK_{areaUnit}'] = dists[:, 1:].var(axis=1) * areaScale
 
     return colonyDf
 
 
-def addColonyGraphFeatures(colonyDf, pxToUm):
+def addColonyGraphFeatures(colonyDf, pxToUm=None):
+    lenScale, _, lenUnit, _ = _unitScale(pxToUm)
     n = len(colonyDf)
     if n < 2:
-        colonyDf[['mstDegree','mstEdgeMean_um','mstEdgeMax_um']] = [0, np.nan, np.nan]
+        colonyDf[['mstDegree', f'mstEdgeMean_{lenUnit}', f'mstEdgeMax_{lenUnit}']] = [0, np.nan, np.nan]
         return colonyDf
 
     coords = colonyDf[['centroidX_px', 'centroidY_px']].values
@@ -53,14 +68,14 @@ def addColonyGraphFeatures(colonyDf, pxToUm):
         edgeMax[j] = max(edgeMax[j], w)
 
     colonyDf['mstDegree'] = degrees
-    colonyDf['mstEdgeMean_um'] = np.where(degrees > 0, (edgeSums / degrees) * pxToUm, np.nan)
-    colonyDf['mstEdgeMax_um'] = np.where(degrees > 0, edgeMax * pxToUm, np.nan)
+    colonyDf[f'mstEdgeMean_{lenUnit}'] = np.where(degrees > 0, (edgeSums / degrees) * lenScale, np.nan)
+    colonyDf[f'mstEdgeMax_{lenUnit}'] = np.where(degrees > 0, edgeMax * lenScale, np.nan)
 
     return colonyDf
 
 
-def extractColonyGeometry(labels, rawImg, pxToUm):
-    px2ToUm2 = pxToUm ** 2
+def extractColonyGeometry(labels, rawImg, pxToUm=None):
+    lenScale, areaScale, lenUnit, areaUnit = _unitScale(pxToUm)
 
     props = regionprops_table(
         labels,
@@ -83,12 +98,12 @@ def extractColonyGeometry(labels, rawImg, pxToUm):
         'intensity_max': 'maxIntensity'
     }, inplace=True)
 
-    df['area_um2'] = df['area'] * px2ToUm2
-    df['perimeter_um'] = df['perimeter'] * pxToUm
-    df['convexHullArea_um2'] = df['convex_area'] * px2ToUm2
-    df['boundingBoxArea_um2'] = df['bbox_area'] * px2ToUm2
-    df['majorAxisLength_um'] = df['major_axis_length'] * pxToUm
-    df['minorAxisLength_um'] = df['minor_axis_length'] * pxToUm
+    df[f'area_{areaUnit}'] = df['area'] * areaScale
+    df[f'perimeter_{lenUnit}'] = df['perimeter'] * lenScale
+    df[f'convexHullArea_{areaUnit}'] = df['convex_area'] * areaScale
+    df[f'boundingBoxArea_{areaUnit}'] = df['bbox_area'] * areaScale
+    df[f'majorAxisLength_{lenUnit}'] = df['major_axis_length'] * lenScale
+    df[f'minorAxisLength_{lenUnit}'] = df['minor_axis_length'] * lenScale
 
     df['extent'] = df['area'] / df['bbox_area']
     df['solidity'] = df['area'] / df['convex_area']
@@ -110,9 +125,10 @@ def extractColonyGeometry(labels, rawImg, pxToUm):
     return df
 
 
-def addColonySpatialFeatures(colonyDf, pxToUm):
+def addColonySpatialFeatures(colonyDf, pxToUm=None):
+    lenScale, _, lenUnit, _ = _unitScale(pxToUm)
     if colonyDf.empty:
-        colonyDf['distanceToCenter_um'] = []
+        colonyDf[f'distanceToCenter_{lenUnit}'] = []
         colonyDf['angleToCenter_rad'] = []
         return colonyDf
 
@@ -122,16 +138,17 @@ def addColonySpatialFeatures(colonyDf, pxToUm):
     dx = colonyDf['centroidX_px'] - centerX
     dy = colonyDf['centroidY_px'] - centerY
 
-    colonyDf['distanceToCenter_um'] = np.sqrt(dx ** 2 + dy ** 2) * pxToUm
+    colonyDf[f'distanceToCenter_{lenUnit}'] = np.sqrt(dx ** 2 + dy ** 2) * lenScale
     colonyDf['angleToCenter_rad'] = np.arctan2(dy, dx)
 
     return colonyDf
 
 
-def addColonyIntensityMassFeatures(colonyDf, labels, rawImg, pxToUm):
+def addColonyIntensityMassFeatures(colonyDf, labels, rawImg, pxToUm=None):
+    lenScale, _, lenUnit, _ = _unitScale(pxToUm)
     props = {p.label: p for p in regionprops(labels, intensity_image=rawImg)}
 
-    colonyDf['centroidOffset_um'] = np.nan
+    colonyDf[f'centroidOffset_{lenUnit}'] = np.nan
     colonyDf['centroidOffsetNorm'] = np.nan
 
     for i, cid in enumerate(colonyDf['colonyId'].astype(int)):
@@ -155,7 +172,7 @@ def addColonyIntensityMassFeatures(colonyDf, labels, rawImg, pxToUm):
         dy = cy - prop.centroid[0]
         off_px = np.sqrt(dx*dx + dy*dy)
 
-        colonyDf.loc[i, 'centroidOffset_um'] = off_px * pxToUm
+        colonyDf.loc[i, f'centroidOffset_{lenUnit}'] = off_px * lenScale
         colonyDf.loc[i, 'centroidOffsetNorm'] = off_px / np.sqrt(prop.area / np.pi)
 
     return colonyDf

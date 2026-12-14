@@ -85,6 +85,120 @@ def readCytationMeta(tifPath):
     return {'objective': objective, 'pxToUm': pxToUm}
 
 
+_UNIT_TO_UM = {
+    'nm': 1e-3,
+    'nanometer': 1e-3,
+    'nanometers': 1e-3,
+    'um': 1.0,
+    'µm': 1.0,
+    'μm': 1.0,
+    'micron': 1.0,
+    'microns': 1.0,
+    'micrometer': 1.0,
+    'micrometers': 1.0,
+    'mm': 1e3,
+    'millimeter': 1e3,
+    'millimeters': 1e3,
+    'cm': 1e4,
+    'centimeter': 1e4,
+    'centimeters': 1e4,
+    'm': 1e6,
+    'meter': 1e6,
+    'meters': 1e6,
+}
+
+
+def _rationalToFloat(val):
+    if isinstance(val, tuple) and len(val) == 2:
+        num, den = val
+        return float(num) / float(den) if den else 0.0
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _readOmeMeta(omeXml, tifPath):
+    root = _parseMetadataXml(omeXml, tifPath)
+    pxToUm = None
+    objective = None
+    for elem in root.iter():
+        local = elem.tag.split('}')[-1]
+        if local == 'Pixels' and pxToUm is None:
+            rawX = elem.attrib.get('PhysicalSizeX')
+            if rawX is not None:
+                val = float(rawX)
+                unit = (elem.attrib.get('PhysicalSizeXUnit') or 'µm').strip().lower()
+                scale = _UNIT_TO_UM.get(unit)
+                if val > 0 and scale is not None:
+                    pxToUm = val * scale
+        elif local == 'Objective' and objective is None:
+            nom = elem.attrib.get('NominalMagnification')
+            if nom is not None:
+                try:
+                    objective = int(round(float(nom)))
+                except ValueError:
+                    pass
+    if pxToUm is None:
+        raise ValueError(f'No valid PhysicalSizeX in OME metadata of {tifPath}')
+    return {'objective': objective, 'pxToUm': pxToUm}
+
+
+def readTiffScaleMeta(tifPath):
+    """Read pixel scale (pxToUm) and optional objective from a TIFF.
+
+    Tries in order:
+      1. Cytation5 BTIImageMetaData XML (`readCytationMeta`)
+      2. OME-TIFF XML (`PhysicalSizeX` / `PhysicalSizeXUnit`)
+      3. ImageJ unit + `XResolution`, or standard TIFF `XResolution` + `ResolutionUnit`
+         (centimeter or inch; unitless / NONE is ignored).
+
+    Raises ValueError if no physical pixel-scale metadata is present.
+    """
+    import tifffile
+
+    try:
+        return readCytationMeta(tifPath)
+    except (ValueError, ET.ParseError):
+        pass
+
+    with tifffile.TiffFile(tifPath) as tif:
+        page = tif.pages[0]
+
+        omeXml = getattr(tif, 'ome_metadata', None)
+        if omeXml:
+            try:
+                return _readOmeMeta(omeXml, tifPath)
+            except Exception:
+                pass
+        elif 270 in page.tags:
+            desc = page.tags[270].value
+            if isinstance(desc, bytes):
+                desc = desc.decode('utf-8', 'ignore')
+            if isinstance(desc, str) and '<OME' in desc:
+                try:
+                    return _readOmeMeta(desc, tifPath)
+                except Exception:
+                    pass
+
+        xres = _rationalToFloat(page.tags[282].value) if 282 in page.tags else 0.0
+        if xres > 0:
+            ijMeta = getattr(tif, 'imagej_metadata', None) or {}
+            ijUnit = str(ijMeta.get('unit', '')).strip().lower()
+            if ijUnit in _UNIT_TO_UM:
+                return {'objective': None, 'pxToUm': _UNIT_TO_UM[ijUnit] / xres}
+
+            resUnit = page.tags[296].value if 296 in page.tags else 1
+            # TIFF ResolutionUnit: 1=NONE, 2=INCH, 3=CENTIMETER
+            unitInt = int(resUnit) if hasattr(resUnit, '__int__') else 1
+            if unitInt == 3:
+                return {'objective': None, 'pxToUm': 1e4 / xres}
+            if unitInt == 2:
+                return {'objective': None, 'pxToUm': 25400.0 / xres}
+
+    raise ValueError(f'No physical pixel-scale metadata in {tifPath}')
+
+
 _OUTPUT_DIR_NAMES = {
     'processedimages', 'processed_images', 'processed_images_py',
     'numerical_data', 'numerical_data_py',
@@ -213,10 +327,11 @@ def probePlateMeta(plateDir, logFn=None, maxDepth=2):
     for suffix in sorted(suffixFile):
         tifPath = suffixFile[suffix]
         try:
-            meta = readCytationMeta(tifPath)
+            meta = readTiffScaleMeta(tifPath)
             result[suffix] = meta
+            objStr = f'{meta["objective"]}x' if meta.get('objective') is not None else 'unknown mag'
             log(f'  {os.path.basename(plateDir)} {suffix}: '
-                f'{meta["objective"]}x, {meta["pxToUm"]:.4f} μm/px')
+                f'{objStr}, {meta["pxToUm"]:.4f} μm/px')
         except Exception as e:
             log(f'  {os.path.basename(plateDir)} {suffix}: could not read metadata ({e})')
 

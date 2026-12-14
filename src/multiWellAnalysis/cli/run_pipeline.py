@@ -234,6 +234,9 @@ def buildParser():
                    help='Min connected-component area to label a colony (px).')
     p.add_argument('--prop-radius', dest='propRadiusPx', type=int, default=None,
                    help='Label-propagation effective radius (px).')
+    p.add_argument('--px-to-um', dest='pxToUm', type=float, default=None,
+                   help='Manual microns-per-pixel override for colony features when '
+                        'TIFF metadata is absent (default: auto-detect, else pixel units _px/_px2).')
 
     # NAS mirror
     p.add_argument('--nas-mirror-dir', dest='nasMirrorDir', default=None,
@@ -283,12 +286,17 @@ def main(argv=None):
         'blankFromPlate':  args.blankFromPlate,
         'minColonyAreaPx': args.minColonyAreaPx,
         'propRadiusPx':    args.propRadiusPx,
+        'pxToUm':          args.pxToUm,
         'nasMirrorDir':    args.nasMirrorDir,
         'nasMirrorEnabled': True if args.nasMirrorDir else None,
         'nasMirrorLean':   args.nasMirrorLean,
     }
 
     state = buildState(args.config, overrides)
+
+    if state.get('pxToUm') is not None and float(state['pxToUm']) <= 0:
+        print(f'ERROR: --px-to-um must be positive, got {state["pxToUm"]!r}', file=sys.stderr)
+        return 2
 
     plates = state.get('plates') or []
     if not plates:

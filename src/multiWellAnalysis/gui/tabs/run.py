@@ -381,14 +381,15 @@ def _colonyFeatsOneWell(plateName, row):
         wasTracked = bool(data['wasTracked']) if 'wasTracked' in data else True
 
         pxToUmRaw = row.get('pxToUm', '')
-        if pxToUmRaw in ('', None):
-            return {'well': wellId, 'status': 'error',
-                    'error': 'missing pxToUm — run Setup → Detect from files '
-                             'to probe TIFF metadata for this plate'}
-        pxToUm = float(pxToUmRaw)
-        if pxToUm <= 0:
-            return {'well': wellId, 'status': 'error',
-                    'error': f'invalid pxToUm={pxToUm!r}'}
+        if pxToUmRaw in ('', None) or (
+            isinstance(pxToUmRaw, float) and np.isnan(pxToUmRaw)
+        ) or str(pxToUmRaw).strip().lower() in ('', 'nan', 'none'):
+            pxToUm = None
+        else:
+            pxToUm = float(pxToUmRaw)
+            if not np.isfinite(pxToUm) or pxToUm <= 0:
+                return {'well': wellId, 'status': 'error',
+                        'error': f'invalid pxToUm={pxToUm!r}'}
 
         t0 = time.perf_counter()
         # Pass intensityPath (actual file read) for provenance, not rawPath.
@@ -735,28 +736,37 @@ class ProcessingWorker(QObject):
                 wellItems = list(wells.items())
 
                 # Pre-populate index with per-well metadata (pxToUm, objective).
-                # Suffixes with no metadata entry are stored with empty values;
-                # colony feats will fail loudly rather than silently using a
-                # wrong default.
+                # Precedence for pxToUm: per-mag override > global --px-to-um >
+                # probed TIFF metadata > '' (falls back to explicit _px/_px2 units).
                 import re as _re
                 index = {}
                 missingMeta = set()
+                magParams = s.get('magParams', {})
+                globalPxToUm = s.get('pxToUm')
                 for wellId in wells:
                     m = _re.search(r'(_\d+)$', wellId)
                     suffix = m.group(1) if m else ''
                     meta = suffixMeta.get(suffix)
-                    if meta is None:
-                        missingMeta.add(suffix)
-                        index[wellId] = {'pxToUm': '', 'objective': ''}
-                    else:
+                    overridePx = (magParams.get(suffix) or {}).get('pxToUm')
+                    manualPx = overridePx if overridePx not in ('', None) else globalPxToUm
+                    if manualPx not in ('', None):
+                        pxVal = float(manualPx)
+                        objVal = meta.get('objective', '') if meta and meta.get('objective') is not None else ''
+                        index[wellId] = {'pxToUm': pxVal, 'objective': objVal}
+                    elif meta is not None and meta.get('pxToUm') not in ('', None):
+                        objVal = meta.get('objective', '') if meta and meta.get('objective') is not None else ''
                         index[wellId] = {
                             'pxToUm': meta['pxToUm'],
-                            'objective': meta['objective'],
+                            'objective': objVal,
                         }
+                    else:
+                        missingMeta.add(suffix)
+                        index[wellId] = {'pxToUm': '', 'objective': ''}
                 if missingMeta:
                     self.log.emit(
-                        f'  WARNING: no metadata for suffixes {sorted(missingMeta)} — '
-                        f'colony-feature extraction will fail for these wells'
+                        f'  NOTE: no pxToUm metadata for suffixes {sorted(missingMeta)} — '
+                        f'colony features will be extracted in pixel units (_px / _px2); '
+                        f'set --px-to-um or Pixel size (µm/px) to calibrate.'
                     )
 
                 if resume:
