@@ -291,6 +291,19 @@ class ParametersTab(QWidget):
         self.propRadius.setValue(self.state.get('propRadiusPx', 25))
         colonyForm.addRow('Propagation radius (px):', self.propRadius)
 
+        self.pxToUm = QDoubleSpinBox()
+        self.pxToUm.setRange(0.0, 1000.0)
+        self.pxToUm.setDecimals(4)
+        self.pxToUm.setSingleStep(0.01)
+        self.pxToUm.setSpecialValueText('Auto (TIFF metadata / px)')
+        self.pxToUm.setValue(float(self.state.get('pxToUm') or 0.0))
+        self.pxToUm.setToolTip(
+            'Optional manual pixel-to-micron conversion (µm/px). Leave at Auto to '
+            'read from TIFF metadata (Cytation, OME-TIFF, ImageJ/TIFF resolution) '
+            'or fall back to explicit pixel units (_px / _px2) when absent.'
+        )
+        colonyForm.addRow('Pixel size (µm/px):', self.pxToUm)
+
         self.colonyParamsGroup.setLayout(colonyForm)
         self._updateBlankVisibility()
         self.colonyParamsGroup.setVisible(
@@ -452,6 +465,8 @@ class ParametersTab(QWidget):
             lambda v: self.state.set('minColonyAreaPx', v))
         self.propRadius.valueChanged.connect(
             lambda v: self.state.set('propRadiusPx', v))
+        self.pxToUm.valueChanged.connect(
+            lambda v: self.state.set('pxToUm', float(v) if v > 0 else None))
 
         self.umapStatic.toggled.connect(
             lambda v: self.state.set('umapStatic', v))
@@ -582,13 +597,16 @@ class ParametersTab(QWidget):
         if not mag:
             return
         magParams = self.state.get('magParams', {})
-        magParams[mag] = {
+        override = {
             'blockDiam': self.blockDiam.value(),
             'fixedThresh': self.fixedThresh.value(),
             'dustCorrection': self.dustCorrection.isChecked(),
             'minColonyAreaPx': self.minColonyArea.value(),
             'propRadiusPx': self.propRadius.value(),
         }
+        if self.pxToUm.value() > 0:
+            override['pxToUm'] = self.pxToUm.value()
+        magParams[mag] = override
         self.state.set('magParams', magParams)
         self._refreshMagOverridesList()
 
@@ -602,15 +620,16 @@ class ParametersTab(QWidget):
             return
         p = magParams[mag]
         for w in [self.blockDiam, self.fixedThresh, self.dustCorrection,
-                  self.minColonyArea, self.propRadius]:
+                  self.minColonyArea, self.propRadius, self.pxToUm]:
             w.blockSignals(True)
         self.blockDiam.setValue(p.get('blockDiam', self.state.get('blockDiam', 101)))
         self.fixedThresh.setValue(p.get('fixedThresh', self.state.get('fixedThresh', 0.04)))
         self.dustCorrection.setChecked(p.get('dustCorrection', self.state.get('dustCorrection', True)))
         self.minColonyArea.setValue(p.get('minColonyAreaPx', self.state.get('minColonyAreaPx', 200)))
         self.propRadius.setValue(p.get('propRadiusPx', self.state.get('propRadiusPx', 25)))
+        self.pxToUm.setValue(float(p.get('pxToUm', self.state.get('pxToUm')) or 0.0))
         for w in [self.blockDiam, self.fixedThresh, self.dustCorrection,
-                  self.minColonyArea, self.propRadius]:
+                  self.minColonyArea, self.propRadius, self.pxToUm]:
             w.blockSignals(False)
 
     def _deleteMagOverride(self):
@@ -686,7 +705,7 @@ class ParametersTab(QWidget):
             self.blockDiam, self.fixedThresh,
             self.blankMode, self.blankWells, self.imaxPath, self.iminPath, self.blankFromPlate,
             self.fftStride, self.downsample, self.shiftThresh,
-            self.minColonyArea, self.propRadius, self.workers,
+            self.minColonyArea, self.propRadius, self.pxToUm, self.workers,
             self.umapStatic, self.umapInteractive, self.umapColumnName,
         ]
         for w in widgets:
@@ -717,6 +736,7 @@ class ParametersTab(QWidget):
         self.shiftThresh.setValue(self.state.get('shiftThresh', 50))
         self.minColonyArea.setValue(self.state.get('minColonyAreaPx', 200))
         self.propRadius.setValue(self.state.get('propRadiusPx', 25))
+        self.pxToUm.setValue(float(self.state.get('pxToUm') or 0.0))
         self.workers.setValue(min(self.state.get('workers', 4), _maxWorkers()))
         self.umapStatic.setChecked(self.state.get('umapStatic', False))
         self.umapInteractive.setChecked(self.state.get('umapInteractive', False))
