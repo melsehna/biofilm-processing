@@ -117,7 +117,7 @@ def _extractTrackingParams(state):
 
 
 def _saveRunParams(outdir, params, saveRegistered=True, stages=None,
-                   tracking=None, previous=None):
+                   tracking=None, previous=None, processedDtype='float32'):
     """Write run_params.json. `previous` is the saved record when resuming;
     stage flags are OR-ed with it and its tracking params kept unless this
     invocation re-runs tracking."""
@@ -131,7 +131,10 @@ def _saveRunParams(outdir, params, saveRegistered=True, stages=None,
     payload = {
         **params,
         _versionStampKey: buildRecord(),
-        _savedOutputsKey: {'registered_raw': bool(saveRegistered)},
+        _savedOutputsKey: {
+            'registered_raw': bool(saveRegistered),
+            'processed_dtype': str(processedDtype),
+        },
         _stagesKey: stages,
         _trackingKey: tracking,
     }
@@ -729,6 +732,7 @@ class ProcessingWorker(QObject):
                             f'across versions; consider a clean reprocess.')
                 _saveRunParams(outdir, runParams,
                                saveRegistered=s.get('saveRegistered', True),
+                               processedDtype=s.get('processedDtype', 'float32'),
                                stages=_extractStages(s),
                                tracking=_extractTrackingParams(s),
                                previous=saved if resume else None)
@@ -1113,6 +1117,17 @@ class ProcessingWorker(QObject):
         """
         import datetime
         import shutil
+        if userOutputRoot:
+            userOutputRoot = userOutputRoot.strip()
+        if userOutputRoot:
+            if not os.path.isdir(userOutputRoot):
+                try:
+                    os.makedirs(userOutputRoot, exist_ok=True)
+                except OSError as e:
+                    self.log.emit(
+                        f'  [NAS mirror] WARNING: could not create staging dir '
+                        f'{userOutputRoot} ({e}) — falling back to ~/biofilm-staging-*'
+                    )
         if userOutputRoot and os.path.isdir(userOutputRoot):
             if not self._onSameMount(userOutputRoot, nasMirrorDir):
                 # Verify space on user's chosen dir
@@ -1549,9 +1564,10 @@ class ProcessingWorker(QObject):
 
 
 class RunTab(QWidget):
-    def __init__(self, state, parent=None):
+    def __init__(self, state, parent=None, beforeStart=None):
         super().__init__(parent)
         self.state = state
+        self._beforeStart = beforeStart
         self._thread = None
         self._worker = None
         self._stopEvent = threading.Event()
@@ -1598,6 +1614,8 @@ class RunTab(QWidget):
         layout.addWidget(self.logText, stretch=1)
 
     def _start(self):
+        if self._beforeStart is not None:
+            self._beforeStart()
         plates = self.state.get('plates', [])
         if not plates:
             self.logText.append('ERROR: No plates selected. Go to Setup tab.')

@@ -41,6 +41,7 @@ import numpy as np
 
 from ..gui.tabs.run import (
     discoverWells, _computeOutdir, _processOneWell, _trackOneWell,
+    _saveRunParams, _extractRunParams, _extractTrackingParams,
 )
 from .run_pipeline import buildState
 
@@ -273,6 +274,14 @@ def main(argv=None):
     if row.get('status') != 'done':
         print(f'ERROR: processing failed: {row.get("error", row)}', file=sys.stderr)
         return 1
+    _saveRunParams(
+        procDir,
+        _extractRunParams(state),
+        saveRegistered=state.get('saveRegistered', True),
+        processedDtype=state.get('processedDtype', 'float32'),
+        stages={'colonyTracking': bool(args.tracking)},
+        tracking=_extractTrackingParams(state) if args.tracking else None,
+    )
     print(f'  processed in {row["elapsed"]:.1f}s  frame0MaskFrac={row.get("frame0_mask_frac", 0.0):.3f}')
     if row.get('blank_warning'):
         print(f'  WARNING: {row["blank_warning"]}')

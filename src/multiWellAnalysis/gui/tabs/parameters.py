@@ -109,6 +109,7 @@ class ParametersTab(QWidget):
         self.blockDiam = QSpinBox()
         self.blockDiam.setRange(11, 501)
         self.blockDiam.setSingleStep(2)
+        self.blockDiam.setKeyboardTracking(False)
         self.blockDiam.setValue(self.state.get('blockDiam', 101))
         preprocForm.addRow('Block diameter (odd):', self.blockDiam)
 
@@ -631,6 +632,43 @@ class ParametersTab(QWidget):
         for w in [self.blockDiam, self.fixedThresh, self.dustCorrection,
                   self.minColonyArea, self.propRadius, self.pxToUm]:
             w.blockSignals(False)
+        # Keep AppState in sync with the loaded widget values so Save/Start
+        # never silently write the previous defaults.
+        self.commitPendingEdits()
+
+    def commitPendingEdits(self):
+        """Flush any uncommitted spinbox/line-edit text into AppState."""
+        from multiWellAnalysis.processing.blanking import parseBlankWellIds
+        for spin in (
+            self.blockDiam, self.fixedThresh, self.fftStride, self.downsample,
+            self.shiftThresh, self.minColonyArea, self.propRadius, self.pxToUm, self.workers,
+        ):
+            spin.interpretText()
+        if self.blockDiam.value() % 2 == 0:
+            self.blockDiam.setValue(self.blockDiam.value() + 1)
+
+        updates = {
+            'blockDiam': self.blockDiam.value(),
+            'fixedThresh': self.fixedThresh.value(),
+            'dustCorrection': self.dustCorrection.isChecked(),
+            'blankMode': self.blankMode.currentData() or 'early_frames',
+            'blankWells': parseBlankWellIds(self.blankWells.text()),
+            'imaxPath': self.imaxPath.text().strip(),
+            'iminPath': self.iminPath.text().strip(),
+            'blankFromPlate': self.blankFromPlate.text().strip(),
+            'fftStride': self.fftStride.value(),
+            'downsample': self.downsample.value(),
+            'shiftThresh': self.shiftThresh.value(),
+            'minColonyAreaPx': self.minColonyArea.value(),
+            'propRadiusPx': self.propRadius.value(),
+            'pxToUm': float(self.pxToUm.value()) if self.pxToUm.value() > 0 else None,
+            'workers': self.workers.value(),
+            'umapColumnName': self.umapColumnName.text().strip(),
+            'nasMirrorDir': self.nasMirrorDir.text().strip(),
+        }
+        for k, v in updates.items():
+            if self.state.get(k) != v:
+                self.state.set(k, v)
 
     def _deleteMagOverride(self):
         mag = self.magOverrideCombo.currentData()

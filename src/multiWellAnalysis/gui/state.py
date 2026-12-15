@@ -93,13 +93,17 @@ class AppState(QObject):
         return dict(self._data)
 
     def from_dict(self, d):
-        # Only accept keys we know about — silently drops renamed/removed
-        # fields from older configs (e.g. 'suffixObjective' → 'plateMeta').
+        # Only accept keys we know about — drops renamed/removed fields from
+        # older configs (e.g. 'suffixObjective' → 'plateMeta'). Return dropped
+        # non-metadata keys so callers can warn instead of silently resetting
+        # to DEFAULTS.
         accepted = {k: v for k, v in d.items() if k in DEFAULTS}
+        dropped = sorted(k for k in d if k not in DEFAULTS and not str(k).startswith('_'))
         if 'conditions' in accepted:
             accepted['conditions'] = _migrateConditions(accepted['conditions'])
         self._data.update(accepted)
         self.changed.emit()
+        return dropped
 
     def cache_get(self, key, default=None):
         return self._cache.get(key, default)
@@ -123,4 +127,4 @@ class AppState(QObject):
 
     def load(self, path):
         with open(path, 'r') as f:
-            self.from_dict(json.load(f))
+            return self.from_dict(json.load(f))
