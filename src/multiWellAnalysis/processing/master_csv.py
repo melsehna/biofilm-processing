@@ -69,7 +69,14 @@ def _resolveArtifact(outdir, storedPath):
     """
     if not storedPath:
         return ''
-    return os.path.join(outdir, os.path.basename(storedPath))
+    name = os.path.basename(str(storedPath).replace('\\', '/'))
+    if not name or name in ('.', '..'):
+        return ''
+    base = os.path.realpath(outdir)
+    cand = os.path.realpath(os.path.join(base, name))
+    if os.path.commonpath([cand, base]) != base:
+        return ''
+    return cand
 
 
 def assembleMasterCsvs(plateOutdirs, drawerMap, outputRoot, logFn=None, provenance=None):

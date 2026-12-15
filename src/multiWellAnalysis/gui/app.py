@@ -42,7 +42,7 @@ class BiofilmProcessingApp(QMainWindow):
         self.tabs.addTab(PreviewTab(self.state), 'Preview')
         self.tabs.addTab(ConditionsTab(self.state), 'Conditions')
         self.tabs.addTab(TestWellTab(self.state), 'Test Well')
-        self.tabs.addTab(RunTab(self.state), 'Run')
+        self.tabs.addTab(RunTab(self.state, beforeStart=self._commitAllEdits), 'Run')
 
         # layout
         container = QWidget()
@@ -84,7 +84,12 @@ class BiofilmProcessingApp(QMainWindow):
             return root
         return ''
 
+    def _commitAllEdits(self):
+        self._setup_tab.commitPendingEdits()
+        self._params_tab.commitPendingEdits()
+
     def _save_config(self):
+        self._commitAllEdits()
         start = os.path.join(self._default_config_dir(), CONFIG_FILENAME)
         path, _ = QFileDialog.getSaveFileName(
             self, 'Save Configuration', start, CONFIG_FILTER
@@ -104,10 +109,16 @@ class BiofilmProcessingApp(QMainWindow):
         if not path:
             return
         try:
-            self.state.load(path)
+            dropped = self.state.load(path)
             self._setup_tab.refreshFromState()
             self._params_tab.refreshFromState()
-            QMessageBox.information(self, 'Loaded', f'Configuration loaded from {path}')
+            msg = f'Configuration loaded from {path}'
+            if dropped:
+                msg += (
+                    f'\n\nNote: {len(dropped)} unrecognized key(s) were ignored '
+                    f'(defaults kept for those fields): {", ".join(dropped)}'
+                )
+            QMessageBox.information(self, 'Loaded', msg)
         except Exception as e:
             QMessageBox.critical(self, 'Error', str(e))
 

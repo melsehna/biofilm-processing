@@ -403,6 +403,15 @@ class SetupTab(QWidget):
             self.mag_list.blockSignals(False)
             self.mag_status.setText('loaded from config')
 
+    def commitPendingEdits(self):
+        """Flush any uncommitted line-edit text into AppState."""
+        outdir = self.outdir_edit.text().strip()
+        if self.state.get('outputDir', '') != outdir:
+            self.state.set('outputDir', outdir)
+        notes = self.notes_edit.toPlainText()
+        if self.state.get('notes', '') != notes:
+            self.state.set('notes', notes)
+
     def _on_bg_result(self, task_name, result):
         """Main-thread handler for background task results."""
         cb = self._bg_callbacks.pop(task_name, None)

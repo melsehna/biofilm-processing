@@ -26,7 +26,35 @@ from . import wholeImage
 
 __all__ = ['analysis', 'colony', 'processing', 'wholeImage']
 
-try:
-    __version__ = version('biofilm-processing')
-except PackageNotFoundError:
-    __version__ = 'unknown'
+
+def _resolveVersion():
+    """Return package version, preferring pyproject.toml in a source checkout.
+
+    Editable installs leave stale metadata after `git pull` unless `pip install
+    -e .` is re-run, and ZIP/source runs without install raise PackageNotFoundError.
+    """
+    from pathlib import Path
+    import re
+    pyproject = Path(__file__).resolve().parent.parent.parent / 'pyproject.toml'
+    if pyproject.is_file():
+        try:
+            text = pyproject.read_text(encoding='utf-8')
+            inProject = False
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith('['):
+                    inProject = (stripped == '[project]')
+                    continue
+                if inProject:
+                    m = re.match(r'^version\s*=\s*["\']([^"\']+)["\']', stripped)
+                    if m:
+                        return m.group(1)
+        except OSError:
+            pass
+    try:
+        return version('biofilm-processing')
+    except PackageNotFoundError:
+        return 'unknown'
+
+
+__version__ = _resolveVersion()

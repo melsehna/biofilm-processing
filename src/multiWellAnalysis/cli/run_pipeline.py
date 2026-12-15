@@ -160,7 +160,12 @@ def buildParser():
     p.add_argument('--plates', nargs='+', default=None,
                    help='One or more plate directories (or drawer dirs).')
     p.add_argument('--output-dir', dest='outputDir', default=None,
-                   help='Output root. Required (here or in config).')
+                   help='Output root. Required unless --in-place is given or '
+                        'outputDir is set in the config.')
+    p.add_argument('--in-place', dest='inPlace', action='store_true',
+                   help='Write processedImages/ and numericalData/ directly inside '
+                        'each raw plate directory (requires writable raw directories; '
+                        'mutually exclusive with --output-dir).')
     p.add_argument('--mag', dest='magnification', default=None,
                    help="Magnification suffix to process, e.g. _03, or 'all'.")
     p.add_argument('--workers', type=int, default=None,
@@ -292,7 +297,14 @@ def main(argv=None):
         'nasMirrorLean':   args.nasMirrorLean,
     }
 
+    if args.inPlace and args.outputDir:
+        print('ERROR: --in-place and --output-dir cannot be used together.',
+              file=sys.stderr)
+        return 2
+
     state = buildState(args.config, overrides)
+    if args.inPlace:
+        state['outputDir'] = ''
 
     if state.get('pxToUm') is not None and float(state['pxToUm']) <= 0:
         print(f'ERROR: --px-to-um must be positive, got {state["pxToUm"]!r}', file=sys.stderr)
@@ -303,15 +315,15 @@ def main(argv=None):
         print('ERROR: no plates given. Pass --plates or a config that lists '
               'them.', file=sys.stderr)
         return 2
-    if not (state.get('outputDir') or '').strip():
-        print('ERROR: no output dir. Pass --output-dir or set it in the config.',
-              file=sys.stderr)
+    if not args.inPlace and not (state.get('outputDir') or '').strip():
+        print('ERROR: no output dir. Pass --output-dir, --in-place, or set '
+              'outputDir in the config.', file=sys.stderr)
         return 2
 
     print(f'Plates ({len(plates)}):')
     for pth in plates:
         print(f'   {pth}')
-    print(f'Output:        {state["outputDir"]}')
+    print(f'Output:        {state["outputDir"] or "<in-place inside each plate dir>"}')
     print(f'Magnification: {state.get("magnification", "all")}')
     print(f'Workers:       {state.get("workers")}')
     print(f'Blank mode:    {state.get("blankMode", "early_frames")}')
