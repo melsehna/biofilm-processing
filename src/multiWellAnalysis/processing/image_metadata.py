@@ -333,6 +333,9 @@ def probePlateMeta(plateDir, logFn=None, maxDepth=2):
             log(f'  {os.path.basename(plateDir)} {suffix}: '
                 f'{objStr}, {meta["pxToUm"]:.4f} μm/px')
         except Exception as e:
-            log(f'  {os.path.basename(plateDir)} {suffix}: could not read metadata ({e})')
+            # Keep the discovered suffix even when TIFF scale metadata is absent
+            # so Setup / Parameters magnification selectors still populate.
+            result[suffix] = {'objective': None, 'pxToUm': None}
+            log(f'  {os.path.basename(plateDir)} {suffix}: no TIFF scale metadata ({e})')
 
     return result

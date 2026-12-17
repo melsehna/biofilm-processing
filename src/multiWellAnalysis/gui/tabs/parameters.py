@@ -549,11 +549,19 @@ class ParametersTab(QWidget):
 
     def _refreshMagCombo(self):
         magSetting = self.state.get('magnification', 'all')
+        plateMeta = self.state.get('plateMeta', {})
         mags = []
         if isinstance(magSetting, list):
-            mags = magSetting
+            mags = list(magSetting)
         elif isinstance(magSetting, str) and magSetting != 'all':
             mags = [magSetting]
+        else:
+            # When magnification == 'all', include every suffix detected in plateMeta
+            # so users can still configure per-magnification overrides (e.g. pxToUm).
+            for meta in plateMeta.values():
+                for suf in meta:
+                    if suf not in mags:
+                        mags.append(suf)
 
         for m in self.state.get('magParams', {}):
             if m not in mags:
@@ -562,7 +570,6 @@ class ParametersTab(QWidget):
         # Build "4x (_02)" style labels from plateMeta; when plates disagree
         # on a suffix, show "4x/10x (_02)". The combo's stored data is still
         # the bare suffix — the label is display-only.
-        plateMeta = self.state.get('plateMeta', {})
         suffixObjs = {}
         for meta in plateMeta.values():
             for suf, m in meta.items():
@@ -570,6 +577,7 @@ class ParametersTab(QWidget):
                 if obj is not None:
                     suffixObjs.setdefault(suf, set()).add(obj)
 
+        manualObj = self.state.get('objective')
         prev = self.magOverrideCombo.currentData()
         self.magOverrideCombo.blockSignals(True)
         self.magOverrideCombo.clear()
@@ -578,6 +586,8 @@ class ParametersTab(QWidget):
             if objs:
                 objLabel = '/'.join(f'{o}x' for o in sorted(objs))
                 label = f'{objLabel} ({m})'
+            elif manualObj:
+                label = f'{int(manualObj)}x ({m})'
             else:
                 label = m
             self.magOverrideCombo.addItem(label, m)

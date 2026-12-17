@@ -67,6 +67,8 @@ def _magObjectiveLabel(magnification, plateMeta=None):
                 obj = suffixMap[magnification].get('objective')
                 if obj:
                     return f'{int(obj)}X'
+    if not magnification:
+        return 'unknownX'
     return _magSuffixToObj.get(magnification, magnification.lstrip('_') + 'X')
 
 
