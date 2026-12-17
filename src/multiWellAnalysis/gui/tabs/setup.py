@@ -4,7 +4,7 @@ import threading
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit,
     QListWidget, QListWidgetItem, QLabel, QTextEdit, QFileDialog,
-    QInputDialog,
+    QInputDialog, QSpinBox,
 )
 from PySide6.QtCore import Qt, Signal
 
@@ -74,8 +74,22 @@ class SetupTab(QWidget):
         mag_row = QHBoxLayout()
         mag_row.addWidget(QLabel('Magnifications:'))
         self.detect_mag_btn = QPushButton('Detect from files')
-        self.detect_mag_btn.setToolTip('Scan a few filenames in the first checked plate to detect magnification suffixes')
+        self.detect_mag_btn.setToolTip('Scan filenames and TIFF headers to detect magnification suffixes')
         mag_row.addWidget(self.detect_mag_btn)
+
+        mag_row.addSpacing(12)
+        mag_row.addWidget(QLabel('Objective (×):'))
+        self.objective_spin = QSpinBox()
+        self.objective_spin.setRange(0, 100)
+        self.objective_spin.setSpecialValueText('Auto (TIFF)')
+        self.objective_spin.setValue(int(self.state.get('objective') or 0))
+        self.objective_spin.setToolTip(
+            'Optional manual objective magnification (e.g. 4, 10, 20) for TIFFs without '
+            'magnification metadata. Labels GUI views, numericalData filenames, and UMAPs; '
+            'does not set pixel scale (set Pixel size (µm/px) in Parameters for micron units).'
+        )
+        mag_row.addWidget(self.objective_spin)
+
         mag_row.addStretch()
         self.mag_status = QLabel('')
         self.mag_status.setStyleSheet('color: gray; font-size: 11px;')
@@ -106,6 +120,7 @@ class SetupTab(QWidget):
             lambda: self.state.set('outputDir', self.outdir_edit.text().strip())
         )
         self.detect_mag_btn.clicked.connect(self._on_detect_mag_clicked)
+        self.objective_spin.valueChanged.connect(self._on_objective_changed)
         self.mag_list.itemChanged.connect(self._on_mag_changed)
         self.notes_edit.textChanged.connect(
             lambda: self.state.set('notes', self.notes_edit.toPlainText())
@@ -237,6 +252,30 @@ class SetupTab(QWidget):
         self.mag_status.setText('Scanning...')
         self._scan_magnifications_async(selected)
 
+    def _on_objective_changed(self, val):
+        self.state.set('objective', int(val) if val > 0 else None)
+        self._refresh_mag_item_labels()
+
+    def _format_mag_item_label(self, mag, suffixLabels):
+        if suffixLabels.get(mag):
+            return f'{suffixLabels[mag]} ({mag})'
+        manualObj = self.state.get('objective')
+        if manualObj:
+            return f'{int(manualObj)}x [manual] ({mag})'
+        return f'{mag} (uncalibrated)'
+
+    def _refresh_mag_item_labels(self):
+        if self.mag_list.count() == 0:
+            return
+        plateMeta = self.state.get('plateMeta', {})
+        suffixLabels = self._buildSuffixLabels(plateMeta)
+        self.mag_list.blockSignals(True)
+        for i in range(self.mag_list.count()):
+            item = self.mag_list.item(i)
+            mag = item.data(Qt.UserRole)
+            item.setText(self._format_mag_item_label(mag, suffixLabels))
+        self.mag_list.blockSignals(False)
+
     def _on_mag_changed(self, item=None):
         """Update state with currently checked magnifications."""
         selected = []
@@ -300,10 +339,26 @@ class SetupTab(QWidget):
                 allMags.update(meta.keys())
 
             if plateMeta:
-                probed = len(plateMeta)
+                withMeta = sum(
+                    1 for meta in plateMeta.values()
+                    if any(
+                        m.get('pxToUm') is not None or m.get('objective') is not None
+                        for m in meta.values()
+                    )
+                )
                 total = len(plates)
+                if withMeta > 0:
+                    return (plateMeta, allMags,
+                            f'metadata read on {withMeta}/{total} plate' + ('s' if total != 1 else ''))
                 return (plateMeta, allMags,
-                        f'metadata read on {probed}/{total} plate' + ('s' if total != 1 else ''))
+                        'suffixes from filenames (no TIFF scale metadata)')
+
+            # Check if unsuffixed well TIFFs exist (e.g. A1_001.tif)
+            from multiWellAnalysis.gui.tabs.run import discoverWells
+            for platePath in plates[:3]:
+                _, wells = discoverWells(platePath, 'all')
+                if wells:
+                    return {}, set(), 'unsuffixed well TIFFs (no mag suffix)'
 
             # Fallback: plate directory names containing "4x", "10x", etc.
             # Only reached if no plate had readable Cytation metadata.
@@ -343,8 +398,7 @@ class SetupTab(QWidget):
             self.mag_list.blockSignals(True)
             self.mag_list.clear()
             for mag in sorted(all_mags):
-                label = suffixLabels.get(mag) or self.MAG_SUFFIXES.get(mag, '?')
-                item = QListWidgetItem(f'{label} ({mag})')
+                item = QListWidgetItem(self._format_mag_item_label(mag, suffixLabels))
                 item.setData(Qt.UserRole, mag)
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Checked if mag in saved else Qt.Unchecked)
@@ -369,12 +423,17 @@ class SetupTab(QWidget):
         self.outdir_edit.setText(self.state.get('outputDir', ''))
         self.outdir_edit.blockSignals(False)
 
+        # Objective override
+        self.objective_spin.blockSignals(True)
+        self.objective_spin.setValue(int(self.state.get('objective') or 0))
+        self.objective_spin.blockSignals(False)
+
         # Notes
         self.notes_edit.blockSignals(True)
         self.notes_edit.setPlainText(self.state.get('notes', ''))
         self.notes_edit.blockSignals(False)
 
-        # Mag list: populate from saved magnification + magParams keys
+        # Mag list: populate from saved magnification + plateMeta + magParams keys
         mag_setting = self.state.get('magnification', 'all')
         if isinstance(mag_setting, list):
             selected_mags = set(mag_setting)
@@ -384,6 +443,8 @@ class SetupTab(QWidget):
             selected_mags = set()
 
         all_mags = set(selected_mags)
+        for meta in self.state.get('plateMeta', {}).values():
+            all_mags.update(meta.keys())
         for m in self.state.get('magParams', {}):
             all_mags.add(m)
 
@@ -393,8 +454,7 @@ class SetupTab(QWidget):
             self.mag_list.blockSignals(True)
             self.mag_list.clear()
             for mag in sorted(all_mags):
-                label = suffixLabels.get(mag) or self.MAG_SUFFIXES.get(mag, mag)
-                item = QListWidgetItem(f'{label} ({mag})')
+                item = QListWidgetItem(self._format_mag_item_label(mag, suffixLabels))
                 item.setData(Qt.UserRole, mag)
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 is_checked = mag in selected_mags or mag_setting == 'all'
@@ -405,6 +465,11 @@ class SetupTab(QWidget):
 
     def commitPendingEdits(self):
         """Flush any uncommitted line-edit text into AppState."""
+        self.objective_spin.interpretText()
+        objVal = int(self.objective_spin.value())
+        objVal = objVal if objVal > 0 else None
+        if self.state.get('objective') != objVal:
+            self.state.set('objective', objVal)
         outdir = self.outdir_edit.text().strip()
         if self.state.get('outputDir', '') != outdir:
             self.state.set('outputDir', outdir)

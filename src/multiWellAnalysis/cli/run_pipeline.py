@@ -242,6 +242,9 @@ def buildParser():
     p.add_argument('--px-to-um', dest='pxToUm', type=float, default=None,
                    help='Manual microns-per-pixel override for colony features when '
                         'TIFF metadata is absent (default: auto-detect, else pixel units _px/_px2).')
+    p.add_argument('--objective', dest='objective', type=int, default=None,
+                   help='Optional manual objective magnification (e.g. 4, 10, 20) for '
+                        'labelling outputs when TIFF metadata lacks objective info.')
 
     # NAS mirror
     p.add_argument('--nas-mirror-dir', dest='nasMirrorDir', default=None,

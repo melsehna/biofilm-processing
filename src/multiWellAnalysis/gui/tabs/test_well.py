@@ -222,16 +222,22 @@ class TestWellTab(QWidget):
 
         platePath = self.plateCombo.currentData()
         plateMeta = self.state.get('plateMeta', {}).get(platePath, {}) if platePath else {}
+        manualObj = self.state.get('objective')
         prevMag = self.magCombo.currentData()
         self.magCombo.blockSignals(True)
         self.magCombo.clear()
         if not mags:
-            self.magCombo.addItem('(none)', '')
+            self.magCombo.addItem(f'{int(manualObj)}x' if manualObj else '(none)', '')
         else:
             restoreIdx = 0
             for i, mag in enumerate(mags):
                 obj = plateMeta.get(mag, {}).get('objective')
-                magLabel = f'{obj}x' if obj else MAG_SUFFIXES.get(mag, mag)
+                if obj:
+                    magLabel = f'{obj}x'
+                elif manualObj:
+                    magLabel = f'{int(manualObj)}x ({mag})'
+                else:
+                    magLabel = MAG_SUFFIXES.get(mag, mag)
                 self.magCombo.addItem(magLabel, mag)
                 if mag == prevMag:
                     restoreIdx = i

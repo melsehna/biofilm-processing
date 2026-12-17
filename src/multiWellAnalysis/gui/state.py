@@ -45,6 +45,7 @@ DEFAULTS = {
     'minColonyAreaPx':  200,
     'propRadiusPx':     25,
     'pxToUm':           None,   # optional manual µm/px override (None = TIFF metadata or px units)
+    'objective':        None,   # optional manual objective magnification override (e.g. 4, 10, 20; None = Auto)
     'umapStatic':       False,
     'umapInteractive':  False,
     'umapColumnName':   '',

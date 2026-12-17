@@ -426,18 +426,33 @@ _outputDirNames = {
 }
 
 _rawFrameRe = re.compile(r'^[A-P]\d+_\d+_.+_\d{3}\.tif$', re.IGNORECASE)
+_wellFallbackRe = re.compile(r'^[A-P]\d{1,2}[_.].*\.tiff?$', re.IGNORECASE)
+_outputTifRe = re.compile(
+    r'(_processed|_registered_raw|_blank_ref[^/\\]*)\.tiff?$',
+    re.IGNORECASE,
+)
 
 
 def _isOutputDir(name):
     return name.lower() in _outputDirNames
 
 
+def _isOutputTif(filename):
+    return bool(_outputTifRe.search(filename))
+
+
 def _isRawFrame(filename):
     return bool(_rawFrameRe.match(filename))
 
 
+def _isWellTif(filename):
+    return _isRawFrame(filename) or (
+        bool(_wellFallbackRe.match(filename)) and not _isOutputTif(filename)
+    )
+
+
 def _listRawTifs(directory):
-    """Return sorted, deduplicated list of raw BF frame paths in directory."""
+    """Return sorted, deduplicated list of raw Cytation BF frame paths in directory."""
     try:
         names = os.listdir(directory)
     except (PermissionError, OSError):
@@ -451,6 +466,24 @@ def _listRawTifs(directory):
     return result
 
 
+def _listWellTifs(directory):
+    """Return raw Cytation frames if present, else non-output well TIFFs (e.g. A1_001.tif)."""
+    raw = _listRawTifs(directory)
+    if raw:
+        return raw
+    try:
+        names = os.listdir(directory)
+    except (PermissionError, OSError):
+        return []
+    seen = set()
+    result = []
+    for name in sorted(names):
+        if name not in seen and _isWellTif(name):
+            seen.add(name)
+            result.append(os.path.join(directory, name))
+    return result
+
+
 def _resolveTifDir(root, maxDepth=2):
     """Find the first directory containing raw TIF images, up to maxDepth levels below root."""
     try:
@@ -458,7 +491,7 @@ def _resolveTifDir(root, maxDepth=2):
     except (PermissionError, OSError):
         return root
 
-    if any(_isRawFrame(n) for n in names):
+    if any(_isWellTif(n) for n in names):
         return root
 
     dirsAtLevel = [root]
@@ -477,7 +510,7 @@ def _resolveTifDir(root, maxDepth=2):
                     nextLevel.append(child)
         for d in nextLevel:
             try:
-                if any(_isRawFrame(n) for n in os.listdir(d)):
+                if any(_isWellTif(n) for n in os.listdir(d)):
                     return d
             except (PermissionError, OSError):
                 continue
@@ -498,7 +531,7 @@ def _resolveAllTifDirs(root, maxDepth=2):
     except (PermissionError, OSError):
         return [(root, root)]
 
-    if any(_isRawFrame(n) for n in names):
+    if any(_isWellTif(n) for n in names):
         return [(root, root)]
 
     found = []
@@ -518,7 +551,7 @@ def _resolveAllTifDirs(root, maxDepth=2):
                     nextLevel.append(child)
         for d in sorted(nextLevel):
             try:
-                if any(_isRawFrame(n) for n in os.listdir(d)):
+                if any(_isWellTif(n) for n in os.listdir(d)):
                     found.append((root, d))
             except (PermissionError, OSError):
                 continue
@@ -533,12 +566,12 @@ def discoverWells(platePath, magSetting='all'):
     platePath should be the directory containing TIF files (already resolved).
     Returns (resolvedPlatePath, wellsDict).
     """
-    rawTifs = _listRawTifs(platePath)
+    rawTifs = _listWellTifs(platePath)
     if rawTifs:
         resolved = platePath
     else:
         resolved = _resolveTifDir(platePath, maxDepth=2)
-        rawTifs = _listRawTifs(resolved)
+        rawTifs = _listWellTifs(resolved)
 
     bfFiles = [f for f in rawTifs if 'Bright Field' in f or 'Bright_Field' in f]
     candidates = bfFiles if bfFiles else rawTifs
@@ -747,25 +780,30 @@ class ProcessingWorker(QObject):
                 missingMeta = set()
                 magParams = s.get('magParams', {})
                 globalPxToUm = s.get('pxToUm')
+                globalObjective = s.get('objective')
                 for wellId in wells:
                     m = _re.search(r'(_\d+)$', wellId)
                     suffix = m.group(1) if m else ''
                     meta = suffixMeta.get(suffix)
                     overridePx = (magParams.get(suffix) or {}).get('pxToUm')
+                    overrideObj = (magParams.get(suffix) or {}).get('objective')
                     manualPx = overridePx if overridePx not in ('', None) else globalPxToUm
+                    manualObj = overrideObj if overrideObj not in ('', None) else globalObjective
+                    tifObj = meta.get('objective') if meta else None
+                    objVal = int(manualObj) if manualObj not in ('', None) else (
+                        tifObj if tifObj is not None else ''
+                    )
                     if manualPx not in ('', None):
                         pxVal = float(manualPx)
-                        objVal = meta.get('objective', '') if meta and meta.get('objective') is not None else ''
                         index[wellId] = {'pxToUm': pxVal, 'objective': objVal}
                     elif meta is not None and meta.get('pxToUm') not in ('', None):
-                        objVal = meta.get('objective', '') if meta and meta.get('objective') is not None else ''
                         index[wellId] = {
                             'pxToUm': meta['pxToUm'],
                             'objective': objVal,
                         }
                     else:
-                        missingMeta.add(suffix)
-                        index[wellId] = {'pxToUm': '', 'objective': ''}
+                        missingMeta.add(suffix or '(none)')
+                        index[wellId] = {'pxToUm': '', 'objective': objVal}
                 if missingMeta:
                     self.log.emit(
                         f'  NOTE: no pxToUm metadata for suffixes {sorted(missingMeta)} — '
@@ -1334,7 +1372,7 @@ class ProcessingWorker(QObject):
 
         try:
             mags = sorted(pd.read_csv(masterPath, usecols=['mag'])['mag']
-                          .dropna().unique())
+                          .fillna('').astype(str).unique())
         except Exception as e:
             self.log.emit(f'  [UMAP] could not read master CSV mags: {e}')
             return

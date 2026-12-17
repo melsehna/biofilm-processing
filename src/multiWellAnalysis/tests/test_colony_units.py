@@ -277,3 +277,143 @@ def test_parameters_tab_pxToUm_ui():
     state.from_dict({'pxToUm': 1.744})
     tab.refreshFromState()
     assert tab.pxToUm.value() == pytest.approx(1.744)
+
+
+def test_no_metadata_gui_mag_detection_preview_and_objective_override(tmp_path):
+    """Metadata-less Cytation TIFFs: mag selection in Setup, per-mag dropdown in
+    Parameters (even when magnification=='all'), manual objective override, and
+    Preview rendering must all work without pxToUm."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from multiWellAnalysis.processing.image_metadata import probePlateMeta
+    from multiWellAnalysis.gui.state import AppState
+    from multiWellAnalysis.gui.tabs.setup import SetupTab
+    from multiWellAnalysis.gui.tabs.parameters import ParametersTab
+    from multiWellAnalysis.gui.tabs.preview import PreviewTab, discoverWellsWithMag
+
+    plateDir = tmp_path / 'plain_cytation'
+    _writeNoMetaPlate(plateDir, wellId='B2_02', T=4)
+    _writeNoMetaPlate(plateDir, wellId='B2_03', T=4)
+
+    # 1. probePlateMeta retains suffixes even with no pxToUm/objective tags
+    probed = probePlateMeta(str(plateDir))
+    assert set(probed.keys()) == {'_02', '_03'}
+    assert probed['_02'] == {'objective': None, 'pxToUm': None}
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    state = AppState()
+    state.set('plates', [str(plateDir)])
+    state.set('plateMeta', {str(plateDir): probed})
+
+    # 2. SetupTab populates mag list, supports unchecking one mag, and updates on objective override
+    setup = SetupTab(state)
+    setup.refreshFromState()
+    assert setup.mag_list.count() == 2
+    assert 'uncalibrated' in setup.mag_list.item(0).text()
+
+    setup.objective_spin.setValue(10)
+    assert state.get('objective') == 10
+    assert '10x [manual] (_02)' == setup.mag_list.item(0).text()
+
+    # 3. ParametersTab magOverrideCombo populates even when magnification == 'all'
+    params = ParametersTab(state)
+    assert state.get('magnification') == 'all'
+    comboData = [params.magOverrideCombo.itemData(i) for i in range(params.magOverrideCombo.count())]
+    assert comboData == ['_02', '_03']
+
+    # Uncheck _03 in Setup -> state.magnification narrows to '_02'
+    setup.mag_list.item(1).setCheckState(Qt.Unchecked)
+    assert state.get('magnification') == '_02'
+
+    # 4. PreviewTab discovers wells and renders Raw / Preprocessed / Mask Overlay
+    preview = PreviewTab(state)
+    entries = discoverWellsWithMag(str(plateDir), plateMeta=probed)
+    preview._populatePlates()
+    preview._onWellsDiscovered(entries)
+    assert preview.magCombo.count() == 1
+    assert preview.magCombo.currentData() == '_02'
+    assert preview.wellCombo.count() == 1
+    preview._render()
+    assert preview._currentSource is not None
+    assert 'B2_02' in preview.paramsLabel.text()
+
+
+def test_unsuffixed_no_metadata_tiffs_end_to_end(tmp_path):
+    """Non-Cytation unsuffixed well TIFFs (e.g. A1_001.tif) without pxToUm must work
+    in discoverWells, Preview, Run (with pixel-unit colony features), numericalData
+    using manual objective, and UMAP buildWideTable."""
+    from PySide6.QtWidgets import QApplication
+    from multiWellAnalysis.gui.tabs.run import discoverWells
+    from multiWellAnalysis.gui.tabs.preview import PreviewTab, discoverWellsWithMag
+    from multiWellAnalysis.gui.state import AppState
+    from multiWellAnalysis.cli.run_pipeline import buildState, runHeadless
+    from multiWellAnalysis.analysis.wide_table import buildWideTable
+
+    plateDir = tmp_path / 'other_scope_plate'
+    plateDir.mkdir(parents=True)
+    H, W, T = 128, 128, 6
+    yy, xx = np.ogrid[:H, :W]
+    for t in range(T):
+        img = np.full((H, W), 45000, dtype=np.uint16)
+        if t >= 1:
+            r = 7 + t * 2
+            img[(yy - 40) ** 2 + (xx - 45) ** 2 <= r ** 2] = 16000
+            img[(yy - 85) ** 2 + (xx - 85) ** 2 <= (r - 1) ** 2] = 18000
+        tifffile.imwrite(str(plateDir / f'A1_{t + 1:03d}.tif'), img)
+    # Also drop a stale _processed.tif to ensure output TIFFs are ignored as raw frames
+    tifffile.imwrite(str(plateDir / 'A1_processed.tif'), np.zeros((T, H, W), dtype=np.float32))
+
+    resolved, wells = discoverWells(str(plateDir), 'all')
+    assert resolved == str(plateDir)
+    assert list(wells.keys()) == ['A1']
+    assert len(wells['A1']) == T
+
+    # Preview renders cleanly with manual objective label
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    stateGui = AppState()
+    stateGui.set('plates', [str(plateDir)])
+    stateGui.set('objective', 10)
+    preview = PreviewTab(stateGui)
+    entries = discoverWellsWithMag(str(plateDir))
+    preview._populatePlates()
+    preview._onWellsDiscovered(entries)
+    assert preview.magCombo.currentText() == '10x'
+    assert preview.wellCombo.count() == 1
+    preview._render()
+    assert 'A1_001.tif' in preview.paramsLabel.text()
+
+    # Full headless pipeline: biomass + colony tracking + colony features in pixel units
+    outDir = tmp_path / 'out'
+    state = buildState(None, {
+        'plates': [str(plateDir)],
+        'outputDir': str(outDir),
+        'workers': 1,
+        'blockDiam': 31,
+        'fixedThresh': 0.04,
+        'downsample': 1,
+        'saveOverlays': False,
+        'saveRegistered': False,
+        'colonyTracking': True,
+        'colonyFeats': True,
+        'minColonyAreaPx': 50,
+        'objective': 10,
+    })
+    logs = []
+    rc = runHeadless(state, logFn=logs.append)
+    assert rc == 0, '\n'.join(logs)
+
+    cf = pd.read_csv(outDir / 'other_scope_plate' / 'processedImages' / 'A1_perColonyFeatures.csv')
+    assert not cf.empty
+    assert 'area_px2' in cf.columns
+    assert 'area_um2' not in cf.columns
+
+    # Manual objective=10 labels numericalData cleanly as 10X_*.csv
+    assert (outDir / 'other_scope_plate' / 'numericalData' / '10X_BF.csv').exists()
+    assert (outDir / 'other_scope_plate' / 'numericalData' / '10X_colonyFeatures.csv').exists()
+
+    # UMAP wide table handles unsuffixed mag == '' cleanly
+    wide = buildWideTable(str(outDir / 'master_frame_features.csv'), magnification='')
+    assert len(wide) == 1
+    assert wide.loc[0, 'wellId'] == 'A1'

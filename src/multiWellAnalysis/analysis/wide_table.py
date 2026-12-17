@@ -37,7 +37,8 @@ def buildWideTable(masterFrameCsv, magnification, framesRange=None):
         and frame present. One row per (plateId, wellId).
     """
     frame = pd.read_csv(masterFrameCsv)
-    frame = frame[frame['mag'] == magnification].copy()
+    frame['mag'] = frame['mag'].fillna('').astype(str)
+    frame = frame[frame['mag'] == (magnification or '')].copy()
     if frame.empty:
         raise ValueError(f'No rows in {masterFrameCsv} with mag={magnification!r}')
 
