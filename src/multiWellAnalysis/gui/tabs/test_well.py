@@ -361,8 +361,10 @@ class TestWellTab(QWidget):
                 self._runProgress.emit('Processing', 1, 5)
                 ntimepoints = stack.shape[2]
                 blankMode = s.get('blankMode', 'early_frames')
+                skipFrames = int(bool(s.get('skipFirstFrame', False)))
+                blankNFrames = int(s.get('blankNFrames', 5))
                 self._runLog.emit(
-                    f'Step 1/3: Processing {ntimepoints} frames (blankMode={blankMode})...'
+                    f'Step 1/3: Processing {ntimepoints - skipFrames} frames (blankMode={blankMode})...'
                 )
 
                 from multiWellAnalysis.processing.blanking import (
@@ -377,7 +379,8 @@ class TestWellTab(QWidget):
                 if blankMode == 'blank_wells':
                     _, allWells = discoverWells(platePath, mag or 'all')
                     Imax, matched = computeBlankFromWells(
-                        allWells, parseBlankWellIds(s.get('blankWells')), mag=mag or ''
+                        allWells, parseBlankWellIds(s.get('blankWells')), mag=mag or '',
+                        nFrames=blankNFrames, skipFrames=skipFrames,
                     )
                     self._runLog.emit(f'  Blank ref: median of {len(matched)} well(s) {matched}')
                 elif blankMode == 'external_ref':
@@ -387,7 +390,8 @@ class TestWellTab(QWidget):
                         matchedFiles = matchBlankPlateWellFiles(refWells, wellId)
                         if not matchedFiles:
                             raise ValueError(f'No matching well {wellId!r} in blankFromPlate {bfp}')
-                        Imax = computeEarlyFrameMean(matchedFiles)
+                        Imax = computeEarlyFrameMean(
+                            matchedFiles, nFrames=blankNFrames, skipFrames=skipFrames)
                     elif (s.get('imaxPath') or '').strip():
                         Imax = loadReferenceImage(s['imaxPath'].strip())
 
@@ -412,6 +416,8 @@ class TestWellTab(QWidget):
                         progressFn=lambda msg: self._runLog.emit(f'  {msg}'),
                         blankMode=blankMode,
                         diagnostics=diag,
+                        blankNFrames=blankNFrames,
+                        skipFrames=skipFrames,
                     )
                     if diag.get('blankWarning'):
                         self._runLog.emit(f'  WARNING: {diag["blankWarning"]}')
@@ -423,7 +429,7 @@ class TestWellTab(QWidget):
                         if registeredRaw.ndim == 3 and registeredRaw.shape[0] < registeredRaw.shape[1]:
                             registeredRaw = np.transpose(registeredRaw, (1, 2, 0))
                     else:
-                        registeredRaw = stack
+                        registeredRaw = stack[..., skipFrames:]
 
                 if stop.is_set():
                     self._runFinished.emit(None)

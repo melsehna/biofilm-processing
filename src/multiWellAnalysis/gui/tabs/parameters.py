@@ -124,10 +124,19 @@ class ParametersTab(QWidget):
         self.dustCorrection.setChecked(self.state.get('dustCorrection', True))
         preprocForm.addRow(self.dustCorrection)
 
+        self.skipFirstFrame = QCheckBox('Exclude first frame (e.g. condensation)')
+        self.skipFirstFrame.setChecked(self.state.get('skipFirstFrame', False))
+        self.skipFirstFrame.setToolTip(
+            'Drops the first image of every well before any processing, so it is '
+            'not used for registration, dust correction, the OD reference or any '
+            'output. Frame 0 in all outputs is then the second image.'
+        )
+        preprocForm.addRow(self.skipFirstFrame)
+
         from multiWellAnalysis.processing.blanking import BLANK_MODE_DESCRIPTIONS
         self.blankMode = QComboBox()
         _blankItems = [
-            ('Early frames (0–4)', 'early_frames'),
+            ('Early frames', 'early_frames'),
             ('Blank control wells', 'blank_wells'),
             ('External reference / prior plate', 'external_ref'),
             ('OD-free intensity: mean((1 − I) · mask)', 'od_free'),
@@ -142,6 +151,17 @@ class ParametersTab(QWidget):
         self._blankModeDesc.setWordWrap(True)
         self._blankModeDesc.setStyleSheet('color: gray; font-size: 11px;')
         preprocForm.addRow('', self._blankModeDesc)
+
+        self.blankNFrames = QSpinBox()
+        self.blankNFrames.setRange(1, 99)
+        self.blankNFrames.setValue(self.state.get('blankNFrames', 5))
+        self.blankNFrames.setToolTip(
+            'How many of the earliest frames are averaged as the no-biofilm '
+            'reference, counted after any excluded first frame. Choose a number '
+            'that ends before biofilm appears. Not used with an Imax TIFF.'
+        )
+        self._blankNFramesLabel = QLabel('Reference frames:')
+        preprocForm.addRow(self._blankNFramesLabel, self.blankNFrames)
 
         self.blankWells = QLineEdit()
         self.blankWells.setPlaceholderText('e.g. A1, H12')
@@ -447,6 +467,10 @@ class ParametersTab(QWidget):
             lambda v: self.state.set('fixedThresh', v))
         self.dustCorrection.toggled.connect(
             lambda v: self.state.set('dustCorrection', v))
+        self.skipFirstFrame.toggled.connect(
+            lambda v: self.state.set('skipFirstFrame', v))
+        self.blankNFrames.valueChanged.connect(
+            lambda v: self.state.set('blankNFrames', v))
         self.blankMode.currentIndexChanged.connect(self._onBlankModeChanged)
         self.blankWells.editingFinished.connect(self._onBlankWellsEdited)
         self.imaxPath.editingFinished.connect(
@@ -652,6 +676,7 @@ class ParametersTab(QWidget):
         for spin in (
             self.blockDiam, self.fixedThresh, self.fftStride, self.downsample,
             self.shiftThresh, self.minColonyArea, self.propRadius, self.pxToUm, self.workers,
+            self.blankNFrames,
         ):
             spin.interpretText()
         if self.blockDiam.value() % 2 == 0:
@@ -661,6 +686,8 @@ class ParametersTab(QWidget):
             'blockDiam': self.blockDiam.value(),
             'fixedThresh': self.fixedThresh.value(),
             'dustCorrection': self.dustCorrection.isChecked(),
+            'skipFirstFrame': self.skipFirstFrame.isChecked(),
+            'blankNFrames': self.blankNFrames.value(),
             'blankMode': self.blankMode.currentData() or 'early_frames',
             'blankWells': parseBlankWellIds(self.blankWells.text()),
             'imaxPath': self.imaxPath.text().strip(),
@@ -700,6 +727,8 @@ class ParametersTab(QWidget):
         isWells = (mode == 'blank_wells')
         isExt = (mode == 'external_ref')
         self._blankModeDesc.setText(BLANK_MODE_DESCRIPTIONS.get(mode, ''))
+        self._blankNFramesLabel.setVisible(mode != 'od_free')
+        self.blankNFrames.setVisible(mode != 'od_free')
         self._blankWellsLabel.setVisible(isWells)
         self.blankWells.setVisible(isWells)
         self._imaxLabel.setVisible(isExt)
@@ -751,6 +780,7 @@ class ParametersTab(QWidget):
             self.saveProcessed, self.saveMasks, self.saveProcessedVideo,
             self.nasMirrorEnabled, self.nasMirrorDir, self.nasMirrorLean,
             self.blockDiam, self.fixedThresh,
+            self.skipFirstFrame, self.blankNFrames,
             self.blankMode, self.blankWells, self.imaxPath, self.iminPath, self.blankFromPlate,
             self.fftStride, self.downsample, self.shiftThresh,
             self.minColonyArea, self.propRadius, self.pxToUm, self.workers,
@@ -773,6 +803,8 @@ class ParametersTab(QWidget):
         self.nasMirrorLean.setChecked(self.state.get('nasMirrorLean', False))
         self.blockDiam.setValue(self.state.get('blockDiam', 101))
         self.fixedThresh.setValue(self.state.get('fixedThresh', 0.04))
+        self.skipFirstFrame.setChecked(self.state.get('skipFirstFrame', False))
+        self.blankNFrames.setValue(self.state.get('blankNFrames', 5))
         self._setComboByData(self.blankMode, self.state.get('blankMode', 'early_frames'))
         bw = self.state.get('blankWells') or []
         self.blankWells.setText(', '.join(bw) if isinstance(bw, list) else str(bw))

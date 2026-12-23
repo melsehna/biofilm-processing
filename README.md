@@ -252,6 +252,8 @@ The app has six tabs. You'll usually move through them left to right.
 | Block diameter | 101 | Kernel size for local contrast normalization (must be odd). Larger values smooth more background. |
 | Fixed threshold | 0.04 | Binary mask threshold on the normalized image. Lower = more sensitive. |
 | Dust correction | on | Removes pixels that appear at t=0 but disappear later (likely dust, not biofilm). |
+| Exclude first frame | off | Drops the first image of every well before any processing (e.g. condensation when the plate enters the reader). Frame 0 in every output is then the second image. Command line: `--skip-first-frame`. |
+| Reference frames | 5 | How many of the earliest frames are averaged as the no-biofilm OD reference, counted after any excluded frame. Not used by OD-free mode or with an Imax TIFF. Command line: `--blank-frames`. |
 
 **Performance** — number of parallel workers. Capped automatically at 75% of CPU cores so the rest of your computer stays responsive.
 

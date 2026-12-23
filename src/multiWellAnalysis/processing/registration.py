@@ -117,8 +117,12 @@ def registrationPath(procDir, wellId):
 
 
 def saveRegistration(path, shifts, cropIndices, frameShape, shiftThresh,
-                     fftStride, downsample, sourceFiles=None):
-    """Write the per-well registration sidecar (`<well>_registration.npz`)."""
+                     fftStride, downsample, sourceFiles=None, skipFrames=0):
+    """Write the per-well registration sidecar (`<well>_registration.npz`).
+
+    `sourceFiles` lists every raw frame; `skipFrames` is how many leading ones
+    were left out, so `shifts` starts at source frame `skipFrames`.
+    """
     if sourceFiles is None:
         files = []
     elif isinstance(sourceFiles, str):
@@ -135,6 +139,7 @@ def saveRegistration(path, shifts, cropIndices, frameShape, shiftThresh,
         fftStride=np.int64(fftStride),
         downsample=np.int64(downsample),
         sourceFiles=np.asarray(files, dtype=str),
+        skipFrames=np.int64(skipFrames),
     )
 
 
@@ -150,6 +155,8 @@ def loadRegistration(path):
             'fftStride': int(d['fftStride']),
             'downsample': int(d['downsample']),
             'sourceFiles': [str(f) for f in d['sourceFiles']],
+            # absent from sidecars written before the option existed
+            'skipFrames': int(d['skipFrames']) if 'skipFrames' in d else 0,
         }
 
 
@@ -177,7 +184,7 @@ def rebuildRegisteredRaw(path, sourceFiles=None):
                 f'{len(missing)} raw frame(s) missing, e.g. {missing[0]} '
                 '(pass sourceFiles if the raw data moved)')
 
-    images = _toBitDepthScaled(readWellStack(files))
+    images = _toBitDepthScaled(readWellStack(files, reg['skipFrames']))
     if tuple(images.shape[:2]) != reg['frameShape'] or images.shape[2] != len(reg['shifts']):
         raise ValueError(
             f'{path}: raw stack {images.shape} does not match registration '

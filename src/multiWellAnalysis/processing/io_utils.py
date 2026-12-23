@@ -9,13 +9,13 @@ def _readOne(args):
     arr[..., t] = iio.imread(path).astype(np.float64)
 
 
-def readWellStack(wellFiles):
+def readWellStack(wellFiles, skipFrames=0):
     """Read one well's raw frames into an (H, W, T) stack in the source dtype.
 
     `wellFiles` is either one multi-page TIFF path or a list of per-frame TIFF
     paths in frame order. Shared by the pipeline (run.py:_processOneWell) and
     the registration rebuild (registration.rebuildRegisteredRaw) so both see
-    byte-identical input.
+    byte-identical input. `skipFrames` drops that many leading frames.
     """
     import tifffile
     if isinstance(wellFiles, str):
@@ -33,7 +33,17 @@ def readWellStack(wellFiles):
 
     if stack.ndim == 3 and stack.shape[0] < stack.shape[2]:
         stack = np.transpose(stack, (1, 2, 0))
-    return stack
+    return dropLeadingFrames(stack, skipFrames)
+
+
+def dropLeadingFrames(stack, skipFrames):
+    """(H, W, T) stack without its first `skipFrames` frames."""
+    if not skipFrames:
+        return stack
+    if stack.ndim != 3 or stack.shape[2] <= skipFrames:
+        n = stack.shape[2] if stack.ndim == 3 else 1
+        raise ValueError(f'cannot skip {skipFrames} frame(s) of a {n}-frame stack')
+    return stack[..., skipFrames:]
 
 
 def readImagesInplace(ntimepoints, arr, files):

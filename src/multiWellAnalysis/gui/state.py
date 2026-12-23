@@ -28,7 +28,9 @@ DEFAULTS = {
     'fftStride':        1,
     'downsample':       4,
     'dustCorrection':   True,
+    'skipFirstFrame':   False,   # drop frame 0 (condensation) before any processing
     'blankMode':        'early_frames',
+    'blankNFrames':     5,       # leading frames averaged as the OD reference
     'blankWells':       [],
     'imaxPath':         '',
     'iminPath':         '',

@@ -235,6 +235,13 @@ def buildParser():
                    help='Optional dark-field TIFF.')
     p.add_argument('--blank-from-plate', dest='blankFromPlate', default=None,
                    help='Prior-session plate dir supplying per-well early-frame blanks.')
+    p.add_argument('--skip-first-frame', dest='skipFirstFrame',
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help='Exclude the first image of every well (e.g. condensation). '
+                        'Frame 0 in all outputs is then the second image.')
+    p.add_argument('--blank-frames', dest='blankNFrames', type=int, default=None,
+                   help='Leading frames averaged as the OD reference (default 5), '
+                        'counted after --skip-first-frame. Not used by od_free or --imax.')
     p.add_argument('--min-colony-area', dest='minColonyAreaPx', type=int, default=None,
                    help='Min connected-component area to label a colony (px).')
     p.add_argument('--prop-radius', dest='propRadiusPx', type=int, default=None,
@@ -292,6 +299,8 @@ def main(argv=None):
         'imaxPath':        args.imaxPath,
         'iminPath':        args.iminPath,
         'blankFromPlate':  args.blankFromPlate,
+        'skipFirstFrame':  args.skipFirstFrame,
+        'blankNFrames':    args.blankNFrames,
         'minColonyAreaPx': args.minColonyAreaPx,
         'propRadiusPx':    args.propRadiusPx,
         'pxToUm':          args.pxToUm,
@@ -313,6 +322,10 @@ def main(argv=None):
         print(f'ERROR: --px-to-um must be positive, got {state["pxToUm"]!r}', file=sys.stderr)
         return 2
 
+    if int(state.get('blankNFrames', 5)) < 1:
+        print(f'ERROR: --blank-frames must be >= 1, got {state["blankNFrames"]!r}', file=sys.stderr)
+        return 2
+
     plates = state.get('plates') or []
     if not plates:
         print('ERROR: no plates given. Pass --plates or a config that lists '
@@ -329,7 +342,8 @@ def main(argv=None):
     print(f'Output:        {state["outputDir"] or "<in-place inside each plate dir>"}')
     print(f'Magnification: {state.get("magnification", "all")}')
     print(f'Workers:       {state.get("workers")}')
-    print(f'Blank mode:    {state.get("blankMode", "early_frames")}')
+    print(f'Blank mode:    {state.get("blankMode", "early_frames")} '
+          f'({state.get("blankNFrames", 5)} reference frames)')
     if state.get('blankMode') != 'early_frames' and args.dustCorrection is None:
         print('Note:          dustCorrection auto-disabled for non-early_frames blanking '
               '(pass --dust-correction to override)')

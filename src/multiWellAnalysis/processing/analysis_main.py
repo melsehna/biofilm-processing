@@ -6,7 +6,7 @@ import warnings
 import numpy as np
 import cv2
 
-from .io_utils import saveStack
+from .io_utils import saveStack, dropLeadingFrames
 from .preprocessing import normalizeLocalContrast, normalizeLocalContrastOutput
 from .segmentation import computeMaskInplace, dustCorrectInplace
 from .registration import registerStackNormblur, registrationPath, saveRegistration
@@ -84,7 +84,17 @@ def timelapseProcessing(
     sourceFiles=None,
     blankMode='early_frames',
     diagnostics=None,
+    blankNFrames=DEFAULT_BLANK_NFRAMES,
+    skipFrames=0,
 ):
+    """Process one well's (H, W, T) stack.
+
+    blankNFrames: leading frames averaged as the early_frames blank.
+    skipFrames: leading frames dropped before anything else (e.g. 1 to exclude a
+    condensation-affected first image). Every output, including frame numbers,
+    then starts at the first kept frame. `images`, `ntimepoints` and
+    `sourceFiles` still describe the full series.
+    """
     processedDir = os.path.join(outdir, 'processedImages')
     os.makedirs(processedDir, exist_ok=True)
 
@@ -92,6 +102,11 @@ def timelapseProcessing(
         raise ValueError(
             f'ntimepoints ({ntimepoints}) does not match images shape ({images.shape})'
         )
+
+    if blankNFrames < 1:
+        raise ValueError(f'blankNFrames must be >= 1, got {blankNFrames}')
+    images = dropLeadingFrames(images, skipFrames)
+    ntimepoints = images.shape[2]
 
     def _registerImage(kind, path):
         if imageRecords is not None:
@@ -148,7 +163,7 @@ def timelapseProcessing(
         registrationPath(processedDir, filename),
         shiftsArray, cropIndices, images.shape[:2],
         shiftThresh=shiftThresh, fftStride=fftStride, downsample=downsample,
-        sourceFiles=sourceFiles,
+        sourceFiles=sourceFiles, skipFrames=skipFrames,
     )
     for name, ref in (('Imin', Imin), ('Imax', Imax)):
         if ref is not None and ref.shape[:2] != images.shape[:2]:
@@ -197,7 +212,7 @@ def timelapseProcessing(
         biomass = np.nanmean(OD * masks, axis=(0, 1))
         odMean = biomass.copy()
     else:
-        nBlank = min(DEFAULT_BLANK_NFRAMES, rawCropped.shape[2])
+        nBlank = min(blankNFrames, rawCropped.shape[2])
         blank = np.maximum(np.nanmean(rawCropped[..., :nBlank], axis=2, keepdims=True), 1e-6)
         OD = -np.log10(np.clip(rawCropped / blank, 1e-6, None))
         biomass = np.nanmean(OD * masks, axis=(0, 1))

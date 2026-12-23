@@ -172,6 +172,13 @@ def buildParser():
                    help='Optional dark-field TIFF.')
     p.add_argument('--blank-from-plate', dest='blankFromPlate', default=None,
                    help='Prior-session plate dir supplying per-well early-frame blanks.')
+    p.add_argument('--skip-first-frame', dest='skipFirstFrame',
+                   action=argparse.BooleanOptionalAction, default=None,
+                   help='Exclude the first image of every well (e.g. condensation). '
+                        'Frame 0 in all outputs is then the second image.')
+    p.add_argument('--blank-frames', dest='blankNFrames', type=int, default=None,
+                   help='Leading frames averaged as the OD reference (default 5), '
+                        'counted after --skip-first-frame. Not used by od_free or --imax.')
     p.add_argument('--min-colony-area', dest='minColonyAreaPx', type=int, default=None)
     p.add_argument('--prop-radius', dest='propRadiusPx', type=int, default=None)
     p.add_argument('--overlays', dest='saveOverlays',
@@ -205,6 +212,8 @@ def main(argv=None):
         'imaxPath':        args.imaxPath,
         'iminPath':        args.iminPath,
         'blankFromPlate':  args.blankFromPlate,
+        'skipFirstFrame':  args.skipFirstFrame,
+        'blankNFrames':    args.blankNFrames,
         'minColonyAreaPx': args.minColonyAreaPx,
         'propRadiusPx':    args.propRadiusPx,
         'saveOverlays':    args.saveOverlays,
@@ -212,6 +221,10 @@ def main(argv=None):
         'processedDtype':  args.processedDtype,
     }
     state = buildState(args.config, overrides)
+
+    if int(state.get('blankNFrames', 5)) < 1:
+        print(f'ERROR: --blank-frames must be >= 1, got {state["blankNFrames"]!r}', file=sys.stderr)
+        return 2
 
     # Per-mag overrides apply on top, exactly like the GUI Test Well tab.
     if args.mag and args.mag in state.get('magParams', {}):
@@ -234,7 +247,9 @@ def main(argv=None):
     print(f'Params:  blockDiam={state["blockDiam"]} fixedThresh={state["fixedThresh"]} '
           f'shiftThresh={state["shiftThresh"]} fftStride={state.get("fftStride")} '
           f'downsample={state.get("downsample")} dust={state["dustCorrection"]} '
-          f'blankMode={state.get("blankMode", "early_frames")}')
+          f'blankMode={state.get("blankMode", "early_frames")} '
+          f'blankNFrames={state.get("blankNFrames", 5)} '
+          f'skipFirstFrame={state.get("skipFirstFrame", False)}')
 
     # Resolve blank reference for blank_wells / external_ref so single-well
     # verification uses the exact same blanking path as a full batch run.
@@ -249,7 +264,9 @@ def main(argv=None):
         m = _re.search(r'(_\d+)$', wellKey)
         wellMag = m.group(1) if m else ''
         blank, matched = computeBlankFromWells(
-            allWells, parseBlankWellIds(wellParams.get('blankWells')), mag=wellMag
+            allWells, parseBlankWellIds(wellParams.get('blankWells')), mag=wellMag,
+            nFrames=int(wellParams.get('blankNFrames', 5)),
+            skipFrames=int(bool(wellParams.get('skipFirstFrame', False))),
         )
         wellParams['imaxPath'] = saveBlankReference(blank, procDir, mag=wellMag)
         print(f'Blank:   median of {len(matched)} well(s) {matched}')

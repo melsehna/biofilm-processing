@@ -55,15 +55,18 @@ _paramKeys = [
     'shiftThresh', 'fftStride', 'downsample',
     'magnification', 'magParams',
     'blankMode', 'blankWells', 'imaxPath', 'iminPath', 'blankFromPlate',
+    'skipFirstFrame', 'blankNFrames',
 ]
 
-# Legacy run_params.json files predate blankMode; treat absent keys as defaults
+# Legacy run_params.json files predate these keys; treat absent keys as defaults
 _paramDefaults = {
     'blankMode': 'early_frames',
     'blankWells': [],
     'imaxPath': '',
     'iminPath': '',
     'blankFromPlate': '',
+    'skipFirstFrame': False,
+    'blankNFrames': 5,
 }
 
 _runParamsFile = 'run_params.json'
@@ -193,11 +196,14 @@ def _processOneWell(platePath, outdir, wellId, wellFiles, params):
             loadReferenceImage, computeEarlyFrameMean,
         )
         stack = readWellStack(wellFiles)
+        skipFrames = int(bool(params.get('skipFirstFrame', False)))
+        blankNFrames = int(params.get('blankNFrames', 5))
 
         Imin = loadReferenceImage(params['iminPath']) if params.get('iminPath') else None
         Imax = None
         if params.get('blankSourceFiles'):
-            Imax = computeEarlyFrameMean(params['blankSourceFiles'])
+            Imax = computeEarlyFrameMean(
+                params['blankSourceFiles'], nFrames=blankNFrames, skipFrames=skipFrames)
         elif params.get('imaxPath'):
             Imax = loadReferenceImage(params['imaxPath'])
 
@@ -226,6 +232,8 @@ def _processOneWell(platePath, outdir, wellId, wellFiles, params):
             sourceFiles=wellFiles,
             blankMode=params.get('blankMode', 'early_frames'),
             diagnostics=diag,
+            blankNFrames=blankNFrames,
+            skipFrames=skipFrames,
         )
         del stack
 
@@ -703,6 +711,9 @@ class ProcessingWorker(QObject):
                 f'WARNING: dustCorrection is enabled with blankMode={blankMode!r} — '
                 f'pre-existing biofilm on frame 0 may be erased.'
             )
+        if runParams['skipFirstFrame']:
+            self.log.emit('Excluding the first image of every well; frame 0 in all '
+                          'outputs is the second image.')
         plateIdx = 0
         diskAbort = False
 
@@ -1471,7 +1482,10 @@ class ProcessingWorker(QObject):
             blankWells = parseBlankWellIds(state.get('blankWells'))
             mags = sorted({(re.search(r'(_\d+)$', w).group(1) if re.search(r'(_\d+)$', w) else '') for w in wells})
             for mag in mags:
-                blank, matched = computeBlankFromWells(wells, blankWells, mag=mag)
+                blank, matched = computeBlankFromWells(
+                    wells, blankWells, mag=mag,
+                    nFrames=int(state.get('blankNFrames', 5)),
+                    skipFrames=int(bool(state.get('skipFirstFrame', False))))
                 ctx['imaxByMag'][mag] = saveBlankReference(blank, outdir, mag=mag)
                 self.log.emit(f'  Blank ref{mag or ""}: median of {len(matched)} well(s) {matched}')
         elif blankMode == 'external_ref':
@@ -1513,6 +1527,8 @@ class ProcessingWorker(QObject):
             'iminPath': blankCtx.get('iminPath', ''),
             'imaxPath': blankCtx.get('imaxByMag', {}).get(mag, blankCtx.get('imaxPath', '')),
             'blankSourceFiles': None,
+            'skipFirstFrame': state.get('skipFirstFrame', False),
+            'blankNFrames': state.get('blankNFrames', 5),
         }
         if blankCtx.get('blankPlateWells') is not None:
             matchedFiles = matchBlankPlateWellFiles(blankCtx['blankPlateWells'], wellId)

@@ -11,8 +11,9 @@ FRAME0_MASK_WARN_FRAC = 0.02
 
 BLANK_MODE_DESCRIPTIONS = {
     'early_frames': (
-        'Uses each well\'s own frames 0–4 average as its blank: '
-        'OD = -log10(I / I_0..4). Exposure- and vignetting-invariant. '
+        'Averages each well\'s own first frames (number set by "Reference '
+        'frames", default 5) as its blank I_0: OD = -log10(I / I_0). '
+        'Exposure- and vignetting-invariant. '
         'Best for standard growth curves starting from empty wells; collapses '
         'toward 0 if mature biofilm is already present at frame 0.'
     ),
@@ -75,18 +76,19 @@ def loadReferenceImage(path):
     raise ValueError(f'Reference image must be 2D or 3D, got {arr.shape}: {path}')
 
 
-def computeEarlyFrameMean(wellFiles, nFrames=DEFAULT_BLANK_NFRAMES):
+def computeEarlyFrameMean(wellFiles, nFrames=DEFAULT_BLANK_NFRAMES, skipFrames=0):
     from .analysis_main import _toBitDepthScaled
     if isinstance(wellFiles, str):
-        stack = readWellStack(wellFiles)
+        stack = readWellStack(wellFiles, skipFrames)
     else:
-        stack = readWellStack(list(wellFiles[:nFrames]))
+        stack = readWellStack(list(wellFiles[:skipFrames + nFrames]), skipFrames)
     scaled = _toBitDepthScaled(stack)
     n = min(nFrames, scaled.shape[2])
     return np.nanmean(scaled[..., :n], axis=2).astype(np.float32)
 
 
-def computeBlankFromWells(wellsDict, blankWellIds, mag=None, nFrames=DEFAULT_BLANK_NFRAMES):
+def computeBlankFromWells(wellsDict, blankWellIds, mag=None, nFrames=DEFAULT_BLANK_NFRAMES,
+                          skipFrames=0):
     targets = set(parseBlankWellIds(blankWellIds))
     if not targets:
         raise ValueError('blank_wells mode requires at least one well ID')
@@ -102,7 +104,8 @@ def computeBlankFromWells(wellsDict, blankWellIds, mag=None, nFrames=DEFAULT_BLA
         magNote = f' for mag {mag}' if mag else ''
         raise ValueError(f'No blank wells matching {sorted(targets)} found{magNote}')
 
-    perWell = [computeEarlyFrameMean(files, nFrames=nFrames) for _, files in matched]
+    perWell = [computeEarlyFrameMean(files, nFrames=nFrames, skipFrames=skipFrames)
+               for _, files in matched]
     shapes = {img.shape for img in perWell}
     if len(shapes) != 1:
         raise ValueError(f'Blank well image shapes disagree: {shapes}')
